@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PacketScope — Network Packet Analysis</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img src="/static/favicon.svg" alt="PacketScope" style="width:22px;height:22px;border-radius:5px;" />
+      <span class="brand-title">PacketScope</span>
+      <span class="brand-sub">Wireshark + Arkime</span>
+    </div>
+
+    <div class="capture-picker">
+      <label for="captureSelect">Capture:</label>
+      <select id="captureSelect">
+        <option value="">All Captures</option>
+      </select>
+      <span id="ingestStatusBadge" class="ingest-badge" hidden></span>
+    </div>
+
+    <nav class="tabs" id="mainTabs">
+      <button class="tab-btn active" data-tab="packets">Packets</button>
+      <button class="tab-btn" data-tab="sessions">Sessions</button>
+      <button class="tab-btn" data-tab="spiview">SPIView</button>
+      <button class="tab-btn" data-tab="conversations">Conversations</button>
+      <button class="tab-btn" data-tab="stats">Statistics</button>
+      <button class="tab-btn" data-tab="captures">Captures</button>
+    </nav>
+
+    <div class="upload-actions">
+      <label class="btn btn-primary" for="fileUploadInput">Upload PCAP</label>
+      <input type="file" id="fileUploadInput" accept=".pcap,.pcapng,.cap" hidden />
+    </div>
+  </header>
+
+  <section class="filter-bar" id="filterBar">
+    <div class="filter-input-wrap">
+      <span class="filter-label">Display Filter</span>
+      <input
+        type="text"
+        id="displayFilterInput"
+        list="filterSuggestions"
+        placeholder='e.g. ip.addr == 10.0.0.0/8 && tcp.port in {80, 443} || dns.qry.name matches "example.*"'
+        autocomplete="off"
+      />
+      <datalist id="filterSuggestions">
+        <option value="ip.addr == "></option>
+        <option value="ip.src == "></option>
+        <option value="ip.dst == "></option>
+        <option value="tcp.port in {80, 443}"></option>
+        <option value="tcp.flags.syn == 1"></option>
+        <option value='dns.qry.name contains ""'></option>
+        <option value='http.request.method == "GET"'></option>
+        <option value="tls.sni"></option>
+        <option value="frame.len > 200"></option>
+        <option value="frame.time_relative > 0.1"></option>
+      </datalist>
+      <select id="filterHistorySelect" title="Recent Filters" style="max-width: 170px;">
+        <option value="">History...</option>
+      </select>
+      <button class="btn btn-accent" id="applyFilterBtn">Apply</button>
+      <button class="btn btn-ghost" id="clearFilterBtn">Clear</button>
+      <button class="btn btn-sm" id="exportPacketsBtn" title="Export matching packets as PCAP">Export PCAP</button>
+    </div>
+    <div class="quick-filters">
+      <span class="muted">Quick:</span>
+      <button class="chip" data-filter="tcp">tcp</button>
+      <button class="chip" data-filter="udp">udp</button>
+      <button class="chip" data-filter="dns">dns</button>
+      <button class="chip" data-filter="http">http</button>
+      <button class="chip" data-filter="tls">tls</button>
+      <button class="chip" data-filter="ssh">ssh</button>
+      <button class="chip" data-filter="icmp">icmp</button>
+      <button class="chip" data-filter="tcp.flags.syn == 1">SYN</button>
+      <button class="chip" data-filter="frame.len > 200">len &gt; 200</button>
+      <span id="timeWindowBadge" class="time-badge" hidden></span>
+      <span id="filterError" class="filter-error"></span>
+    </div>
+  </section>
+
+  <main class="workspace">
+    <!-- PACKETS TAB -->
+    <section id="tab-packets" class="tab-panel active">
+      <div class="split-vertical">
+        <div class="pane packet-list-pane">
+          <div class="pane-header">
+            <span id="packetCountLabel">0 packets</span>
+            <div class="pager">
+              <button class="btn btn-sm" id="pktPrevBtn">Prev</button>
+              <span id="pktPageLabel">Page 1</span>
+              <button class="btn btn-sm" id="pktNextBtn">Next</button>
+            </div>
+          </div>
+          <div class="table-scroll">
+            <table class="data-table" id="packetTable">
+              <thead>
+                <tr>
+                  <th style="width: 65px">#</th>
+                  <th style="width: 175px">Time (UTC)</th>
+                  <th style="width: 150px">Source</th>
+                  <th style="width: 150px">Destination</th>
+                  <th style="width: 85px">Protocol</th>
+                  <th style="width: 70px">Length</th>
+                  <th>Info</th>
+                </tr>
+              </thead>
+              <tbody id="packetTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="split-horizontal">
+          <div class="pane detail-pane">
+            <div class="pane-header">
+              <span>Packet Details</span>
+              <span id="selectedPacketBadge" class="muted">Select a packet</span>
+            </div>
+            <div class="detail-tree" id="packetDetailTree">
+              <div class="empty-state">Click any packet row above to inspect protocol layers.</div>
+            </div>
+          </div>
+
+          <div class="pane hex-pane">
+            <div class="pane-header">
+              <span>Hex &amp; ASCII Dump</span>
+              <span id="hexLengthLabel" class="muted"></span>
+            </div>
+            <div class="hex-view" id="packetHexView">
+              <div class="empty-state">No packet selected.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SESSIONS TAB (Arkime-style) -->
+    <section id="tab-sessions" class="tab-panel">
+      <div class="sessions-toolbar">
+        <input
+          type="text"
+          id="sessionSearchInput"
+          placeholder="Search sessions by IP, service, DNS name, HTTP host, or TLS SNI..."
+        />
+        <select id="sessionSortSelect">
+          <option value="first_seen">Sort: First Seen</option>
+          <option value="byte_count">Sort: Total Bytes</option>
+          <option value="packet_count">Sort: Packet Count</option>
+          <option value="duration">Sort: Duration</option>
+        </select>
+        <button class="btn btn-accent" id="sessionSearchBtn">Search</button>
+      </div>
+
+      <!-- Arkime Time-Range Bar -->
+      <div class="arkime-timebar">
+        <div class="arkime-field">
+          <span class="arkime-label">Start</span>
+          <input type="text" id="tlStartInput" placeholder="Auto (ISO / YYYY-MM-DD HH:MM:SS)" />
+        </div>
+        <div class="arkime-field">
+          <span class="arkime-label">End</span>
+          <input type="text" id="tlEndInput" placeholder="Auto (ISO / YYYY-MM-DD HH:MM:SS)" />
+        </div>
+        <div class="arkime-field">
+          <span class="arkime-label">Bounding</span>
+          <select id="tlBoundingSelect">
+            <option value="last">Last Packet</option>
+            <option value="first">First Packet</option>
+          </select>
+        </div>
+        <div class="arkime-field">
+          <span class="arkime-label">Interval</span>
+          <span id="tlIntervalLabel" class="arkime-readonly">Auto</span>
+        </div>
+        <span id="tlDurationLabel" class="arkime-duration">00:00:00</span>
+        <button class="btn btn-sm btn-accent" id="tlApplyTimeBtn">Apply</button>
+        <button class="btn btn-sm" id="tlResetZoomBtn">Reset</button>
+      </div>
+
+      <!-- Arkime Timeline Histogram -->
+      <div class="arkime-timeline-box">
+        <div class="arkime-tl-controls">
+          <div class="arkime-btn-group">
+            <button class="tl-pill" id="tlZoomOutBtn" title="Zoom Out">&minus;</button>
+            <button class="tl-pill" id="tlZoomInBtn" title="Zoom In">+</button>
+          </div>
+          <div class="arkime-btn-group" id="tlMetricGroup">
+            <button class="tl-pill active" data-metric="sessions">Sessions</button>
+            <button class="tl-pill" data-metric="packets">Packets</button>
+            <button class="tl-pill" data-metric="bytes">Bytes</button>
+          </div>
+          <div class="arkime-btn-group" id="tlStyleGroup">
+            <button class="tl-pill active" data-style="bars">Bars</button>
+            <button class="tl-pill" data-style="lines">Lines</button>
+          </div>
+          <span id="tlHoverInfo" class="muted" style="margin-left:auto; font-family:var(--mono); font-size:11px;">Drag across chart to zoom into a time range</span>
+        </div>
+        <div class="arkime-canvas-wrap">
+          <canvas id="arkimeTimelineCanvas" height="125"></canvas>
+        </div>
+      </div>
+
+      <!-- Arkime Pagination Bar -->
+      <div class="arkime-pager-bar">
+        <select id="sessionPageSizeSelect">
+          <option value="50">50 per page</option>
+          <option value="100">100 per page</option>
+          <option value="200">200 per page</option>
+        </select>
+        <button class="btn btn-sm" id="sessPrevBtn">&laquo; Prev</button>
+        <span id="sessPageLabel" class="muted">Page 1</span>
+        <button class="btn btn-sm" id="sessNextBtn">Next &raquo;</button>
+        <span id="sessionCountLabel" class="muted" style="margin-left:8px;">Showing 0 entries</span>
+      </div>
+
+      <div class="split-sessions">
+        <div class="pane session-list-pane">
+          <div class="table-scroll">
+            <table class="data-table arkime-table" id="sessionTable">
+              <thead>
+                <tr>
+                  <th style="width:32px;"></th>
+                  <th>Protocols</th>
+                  <th>Start Time</th>
+                  <th>Stop Time</th>
+                  <th>Src IP</th>
+                  <th>Src Port</th>
+                  <th>Dst IP</th>
+                  <th>Dst Port</th>
+                  <th>Packets</th>
+                  <th>Bytes</th>
+                  <th>Tags</th>
+                  <th>Info</th>
+                </tr>
+              </thead>
+              <tbody id="sessionTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="pane session-inspector-pane" id="sessionInspector">
+          <div class="pane-header">
+            <span>Session Inspector &amp; Stream</span>
+            <div style="display:flex; gap:6px;">
+              <button class="btn btn-sm" id="exportSessionPcapBtn" disabled>Export PCAP</button>
+              <button class="btn btn-sm btn-accent" id="filterByFlowBtn" disabled>View Flow Packets</button>
+            </div>
+          </div>
+          <div id="sessionInspectorBody" class="session-inspector-body">
+            <div class="empty-state">Click <strong>+</strong> or any session row to inspect metadata and follow the reconstructed stream.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SPIVIEW TAB -->
+    <section id="tab-spiview" class="tab-panel">
+      <div class="sessions-toolbar">
+        <input type="text" id="spiSearchInput" placeholder="Filter SPIView sessions (IP, service, tag, SNI, host)..." />
+        <button class="btn btn-accent" id="spiRefreshBtn">Refresh SPIView</button>
+        <span id="spiSessionCount" class="muted">0 sessions</span>
+      </div>
+      <div class="spiview-grid" id="spiViewGrid">
+        <div class="empty-state">Select a capture or open SPIView to inspect aggregated field values.</div>
+      </div>
+    </section>
+
+    <!-- CONVERSATIONS TAB -->
+    <section id="tab-conversations" class="tab-panel">
+      <div class="sessions-toolbar">
+        <input
+          type="text"
+          id="convSearchInput"
+          placeholder="Filter conversations by IP address, protocol, or service..."
+        />
+        <select id="convSortSelect">
+          <option value="byte_count">Sort: Total Bytes</option>
+          <option value="packet_count">Sort: Total Packets</option>
+          <option value="session_count">Sort: Session Count</option>
+          <option value="duration">Sort: Duration</option>
+        </select>
+        <button class="btn btn-accent" id="convSearchBtn">Search</button>
+        <button class="btn btn-sm" id="toggleConvGraphBtn">Toggle Graph</button>
+        <span id="convCountLabel" class="muted">0 conversations</span>
+      </div>
+
+      <div class="conv-layout" id="convLayout">
+        <div class="pane conv-graph-pane" id="convGraphPane">
+          <div class="pane-header">
+            <span>Connections Graph (Drag nodes or click to filter)</span>
+            <span id="convGraphStatus" class="muted"></span>
+          </div>
+          <canvas id="connectionsGraphCanvas" height="240"></canvas>
+        </div>
+
+        <div class="pane" style="flex:1; min-height:0;">
+          <div class="table-scroll">
+            <table class="data-table" id="convTable">
+              <thead>
+                <tr>
+                  <th>Address A</th>
+                  <th>Address B</th>
+                  <th>Sessions</th>
+                  <th>Packets</th>
+                  <th>Bytes</th>
+                  <th>A &rarr; B</th>
+                  <th>B &rarr; A</th>
+                  <th>Direction Ratio</th>
+                  <th>Protocols</th>
+                  <th>Duration</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="convTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- STATISTICS TAB -->
+    <section id="tab-stats" class="tab-panel">
+      <div class="stats-grid" id="statsContent">
+        <div class="empty-state">Select a capture to view statistics and timeline.</div>
+      </div>
+    </section>
+
+    <!-- CAPTURES TAB -->
+    <section id="tab-captures" class="tab-panel">
+      <div class="dropzone" id="uploadDropzone">
+        <strong>Drag &amp; drop</strong> a <code>.pcap</code> or <code>.pcapng</code> file here, or click <strong>Upload PCAP</strong> above.
+      </div>
+      <div class="pane">
+        <div class="pane-header">
+          <span>Capture Library</span>
+          <button class="btn btn-sm" id="refreshCapturesBtn">Refresh</button>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Filename</th>
+                <th>Format</th>
+                <th>Size</th>
+                <th>Packets</th>
+                <th>Sessions</th>
+                <th>Status</th>
+                <th>Created</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="capturesTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
