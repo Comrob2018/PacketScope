@@ -1,4 +1,4 @@
-# PacketScope
+# ![PacketScope Logo](./frontend/favicon.svg) PacketScope
 
 Python-based network packet analysis, session search, and threat-hunting platform combining **Wireshark-style deep packet inspection** with **Arkime-style timelines, SPIView, JA3 fingerprinting, HTTP file carving, and connection graphing**.
 
