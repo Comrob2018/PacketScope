@@ -1,4 +1,4 @@
-# <img src="./frontend/favicon.svg" alt="PacketScope Logo" width="48"/> PacketScope
+# <img src="./frontend/favicon.svg" alt="PacketScope Logo" width="40"/> PacketScope
 
 Python-based network packet analysis, session search, and threat-hunting platform combining **Wireshark-style deep packet inspection** with **Arkime-style timelines, SPIView, JA3 fingerprinting, HTTP file carving, and connection graphing**.
 
