@@ -10,8 +10,8 @@ Python-based network packet analysis, session search, and threat-hunting platfor
 - **PCAP & PCAP-NG Support**: Binary reader supporting little/big-endian microsecond & nanosecond PCAP and PCAP-NG (`SHB`, `IDB` with `if_tsresol`/`if_name`, `EPB`, `SPB`), preserving `linktype` (Ethernet, Raw IP, Linux SLL).
 - **On-Demand Raw Byte Access**: Metadata is indexed in SQLite (WAL mode) while raw packet bytes remain in the original capture file, fetched via `raw_offset` and `raw_length`.
 - **Background Ingestion**: Supports async background ingestion with live packet progress polling.
-- **Protocol Coverage**: Ethernet II, ARP, IPv4, IPv6, ICMP, ICMPv6, TCP, UDP, DNS, HTTP, TLS (`ClientHello` SNI/ALPN, `ServerHello` cipher/ALPN, X.509 certificate subject/issuer/SANs), SSH banners, NTP, and DHCP.
-- **3-Pane Packet Inspector**: Paginated packet list, expandable protocol layer tree with **click-to-highlight byte ranges**, and synchronized Hex & ASCII dump.
+- **Protocol Coverage**: Ethernet II, ARP, IPv4, IPv6, ICMP, ICMPv6, TCP, UDP, DNS, HTTP, TLS (`ClientHello` SNI/ALPN, `ServerHello` cipher/ALPN, X.509 certificate subject/issuer/SANs), SSH banners, NTP, DHCP, plus deep ICS/OT dissectors for **Modbus/TCP**, **S7comm**, **DNP3**, and **BACnet/IP**.
+- **3-Pane Packet Inspector**: Paginated packet list, expandable protocol layer tree with **click-to-highlight byte ranges**, synchronized Hex & ASCII dump, **analyst notes & bookmarks**, and keyboard navigation (`Ctrl+K` to focus filter, `ArrowUp`/`ArrowDown` to step rows).
 
 ### Security & Threat Hunting
 - **JA3 / JA3S TLS Fingerprinting**: Computes MD5 JA3 and JA3S hashes from TLS handshakes (filtering GREASE values).
@@ -20,17 +20,22 @@ Python-based network packet analysis, session search, and threat-hunting platfor
   - `cleartext-http`, `non-standard-port`, `tcp-reset`
   - `high-entropy-dns` (Shannon entropy / long subdomain label detection)
   - `port-scan` (`>= 10` distinct destination ports between a host pair)
-  - `ics-ot` (Siemens S7 `102`, Modbus `502`, Red Lion Crimson `789`, Niagara Fox `1911`, EtherNet/IP `2222`/`44818`, IEC 60870-5-104 `2404`, OPC UA `4840`, GE SRTP `18245`, DNP3 `20000`, BACnet `47808`)
+  - `beaconing-suspect` (regular inter-arrival intervals across `>= 4` repeated sessions)
+  - `exfil-suspect` (asymmetric high-volume outbound transfers to external IPs)
+  - `ics-ot` (Siemens S7 `102`, Modbus `502`, Red Lion Crimson `789`, Niagara Fox `1911`, EtherNet/IP `2222`/`44818`, IEC 60870-5-104 `2404`, OPC UA `4840`, GE SRTP `18245`, DNP3 `20000`, BACnet `47808`) and `ics-write` (Modbus/S7 write/control commands)
   - `metasploit-port` (port `4444` alert tag)
+  - `ioc-match` and `rule:<name>` (IOC Watchlist & Signature Rules hits)
+- **IOC Watchlist & Signature Rules (`Intel / Rules` Tab)**: Manage IP/Domain/JA3/SHA-256 watchlists and `contains` / `regex` / `hex` payload signature rules, and scan captures on demand.
 - **Sequence-Aware TCP Stream Reassembly**: Reorders TCP segments by 32-bit sequence number, deduplicates/trims retransmissions, and detects sequence gaps.
 - **HTTP File Carving & Hashing**: Extracts HTTP request/response bodies (supporting `Content-Length` and `Transfer-Encoding: chunked`), computes **SHA-256** and **MD5** hashes, and provides direct artifact downloads.
 - **PCAP Export**: Export filtered packet sets or individual sessions back out as `.pcap` files.
 
-### Arkime-Style Exploration
+### Arkime-Style Exploration & Capture Management
 - **Sessions & Interactive Timeline**: Time-range bar (`Start`, `End`, `Bounding`, `Interval`, duration readout), `<canvas>` histogram (`Sessions | Packets | Bytes`, `Bars | Lines`, click-and-drag brush zoom), inline **`+`** SPI accordion with one-click filter pills, and **Session Inspector**.
-- **SPIView**: Aggregated top unique values and counts across `service`, `protocol`, `tags`, `src_ip`, `dst_ip`, `dst_port`, `http_hosts`, `http_uris`, `http_user_agents`, `tls_snis`, `tls_ja3`, `tls_ja3s`, and `dns_queries`.
+- **SPIView & SPIGraph**: Multi-color stacked **SPIGraph** time-series chart (`service`, `protocol`, `tags`, `dst_port`, `src_ip`, `dst_ip`) paired with aggregated top unique values and counts across all SPI fields.
 - **Conversations & Connections Graph**: Interactive force-directed network graph (internal green vs. external amber nodes, byte-weighted edges, draggable nodes) paired with a bidirectional `A <-> B` table and traffic ratio bars.
 - **Statistics**: SQL-side aggregations for protocol distribution, top endpoints, and clickable timeline buckets.
+- **Watch Folder & Live Capture (`Captures` Tab)**: Drop `.pcap`/`.pcapng` files into `data/watch/` for one-click scan & ingest, or run bounded live captures when `dumpcap`/`tshark` (Wireshark/Npcap) is installed.
 
 ---
 
@@ -116,13 +121,20 @@ arp
 
 ---
 
-### 3. SPIView Tab
+### 3. SPIView & SPIGraph Tab
 - Use the top search box to narrow the session set (same `q` syntax as the **Sessions** tab) and honor any active time window.
+- Use the **SPIGraph** field selector (`Service`, `Protocol`, `Tags`, `Dst Port`, `Src IP`, `Dst IP`) to view stacked time-series trends.
 - Click any value inside a field card (e.g., a `tls_ja3` hash, `http_hosts` entry, `dst_port`, or `tags` value) to jump straight to the **Sessions** tab filtered by that value.
 
 ---
 
-### 4. Conversations Tab & Connections Graph
+### 4. Intel / Rules Tab
+- Add **IOCs** (`ip`, `domain`, `ja3`, `sha256`) and **Signature Rules** (`contains`, `regex`, `hex`).
+- Click **Scan Active Capture** to tag matching sessions with `ioc-match` and `rule:<name>`, then filter by those tags in **Sessions** or **SPIView**.
+
+---
+
+### 5. Conversations Tab & Connections Graph
 - **Search Box**: Filter host pairs by IP address, protocol, or service (e.g. `10.0.0.10` or `TLS`).
 - **Sort Dropdown**: Sort conversations by `Total Bytes`, `Total Packets`, `Session Count`, or `Duration`.
 - **Connections Graph**: Click any node (green = internal, amber = external) to filter the table to that host, or drag nodes to rearrange the layout.
@@ -130,6 +142,6 @@ arp
 
 ---
 
-### 5. Statistics Tab
+### 6. Statistics Tab
 - Select a specific capture from the top **Capture** dropdown.
 - Click any **Timeline** bar to brush-filter the **Packets** tab to that time bucket, or click any **Top Endpoint** IP row to apply `ip.addr == <IP>` in the **Packets** tab.
