@@ -23,6 +23,7 @@ const state = {
   lastPayload: null,
   expandedSessionIds: new Set(),
   showConvGraph: true,
+  selectedCaseId: null,
   filterHistory: JSON.parse(localStorage.getItem("pcap_filter_history") || "[]"),
 };
 
@@ -85,11 +86,21 @@ async function loadCaptures() {
   const select = $("captureSelect");
   const prevVal = state.activeCaptureId ? String(state.activeCaptureId) : "";
   select.innerHTML = '<option value="">All Captures</option>';
+  const diffBase = $("diffBaselineSelect");
+  const diffTarg = $("diffTargetSelect");
+  if (diffBase && diffTarg) {
+    diffBase.innerHTML = "";
+    diffTarg.innerHTML = "";
+  }
   for (const cap of state.captures) {
     const opt = document.createElement("option");
     opt.value = String(cap.id);
     opt.textContent = `#${cap.id} ${cap.filename} (${cap.packet_count} pkts)`;
     select.appendChild(opt);
+    if (diffBase && diffTarg) {
+      diffBase.appendChild(opt.cloneNode(true));
+      diffTarg.appendChild(opt.cloneNode(true));
+    }
   }
   if (prevVal && state.captures.some((c) => String(c.id) === prevVal)) {
     select.value = prevVal;
@@ -111,7 +122,7 @@ function renderCapturesTable() {
       (c) => `
     <tr>
       <td>${c.id}</td>
-      <td>${escapeHtml(c.filename)}</td>
+      <td>${escapeHtml(c.filename)}${c.sensor_name ? ` <span class="tag-pill">${escapeHtml(c.sensor_name)}</span>` : ""}</td>
       <td>${escapeHtml(c.file_format.toUpperCase())}</td>
       <td>${formatBytes(c.file_size)}</td>
       <td>${c.packet_count}</td>
@@ -120,8 +131,10 @@ function renderCapturesTable() {
       <td>${formatTime(c.created_at)}</td>
       <td>
         <button class="btn btn-sm" onclick="selectCapture(${c.id})">Inspect</button>
+        <button class="btn btn-sm" onclick="verifyCapture(${c.id})" title="Verify capture SHA-256 chain of custody">Verify</button>
+        <button class="btn btn-sm" onclick="toggleLegalHold(${c.id}, ${!c.legal_hold})">${c.legal_hold ? "Unhold" : "Hold"}</button>
         <button class="btn btn-sm" onclick="reingestCapture(${c.id})">Re-ingest</button>
-        <button class="btn btn-sm btn-danger" onclick="deleteCapture(${c.id})">Delete</button>
+        <button class="btn btn-sm btn-danger" onclick="deleteCapture(${c.id})" ${c.legal_hold ? "disabled title='Under Legal Hold'" : ""}>Delete</button>
       </td>
     </tr>`
     )
@@ -144,6 +157,16 @@ window.reingestCapture = async function (id) {
   await pollCaptureUntilDone(id);
   await loadCaptures();
   refreshActiveTab();
+};
+
+window.verifyCapture = async function (id) {
+  const res = await api(`/api/captures/${id}/verify`);
+  alert(`Capture #${id} (${res.filename})\nVerified: ${res.verified ? "PASS" : "MISMATCH"}\nSHA-256: ${res.current_sha256}`);
+};
+
+window.toggleLegalHold = async function (id, hold) {
+  await api(`/api/captures/${id}/legal-hold?hold=${hold}`, { method: "POST" });
+  await loadCaptures();
 };
 
 window.deleteCapture = async function (id) {
@@ -300,6 +323,7 @@ async function selectPacket(packetId) {
       <button class="btn btn-sm" id="pktBookmarkBtn" title="Bookmark Packet">${noteData.bookmarked ? "★ Bookmarked" : "☆ Bookmark"}</button>
       <input type="text" id="pktNoteInput" value="${escapeHtml(noteData.note)}" placeholder="Add analyst note for this packet..." style="flex:1;" />
       <button class="btn btn-sm btn-accent" id="pktSaveNoteBtn">Save</button>
+      <button class="btn btn-sm" onclick="addToActiveCase('packet', ${packetId})">+ Case</button>
     </div>`;
 
   const tree = $("packetDetailTree");
@@ -536,6 +560,7 @@ async function loadSessions() {
     const alertTags = new Set([
       "port-scan", "high-entropy-dns", "non-standard-port", "tcp-reset",
       "metasploit-port", "ics-write", "beaconing-suspect", "exfil-suspect", "ioc-match",
+      "self-signed-cert", "expired-cert", "cleartext-creds",
     ]);
     const cls = alertTags.has(t) || t.startsWith("rule:")
       ? "tag-alert"
@@ -669,6 +694,28 @@ window.setStreamDir = function (dir) {
   $("streamChunksContainer").innerHTML = renderStreamChunks();
 };
 
+window.loadSessionStrings = async function (sessionId) {
+  const res = await api(`/api/sessions/${sessionId}/strings`);
+  $("sessionForensicExtra").innerHTML = `
+    <div class="artifact-card">
+      <div><strong>Extracted Strings (${res.count})</strong> ${res.urls.length ? `| URLs: ${escapeHtml(res.urls.join(", "))}` : ""}</div>
+      <pre style="max-height:140px; overflow:auto; margin:6px 0 0 0;">${escapeHtml(res.strings.join("\n") || "No printable strings found.")}</pre>
+    </div>`;
+};
+
+window.loadSessionCreds = async function (sessionId) {
+  const res = await api(`/api/sessions/${sessionId}/credentials`);
+  $("sessionForensicExtra").innerHTML = `
+    <div class="artifact-card">
+      <div><strong>Credential / Secret Findings (${res.count})</strong></div>
+      ${
+        res.findings.length
+          ? res.findings.map((f) => `<div><span class="tag-pill tag-alert">${escapeHtml(f.type)}</span> ${escapeHtml(f.value)}</div>`).join("")
+          : '<div class="muted">No cleartext credentials detected.</div>'
+      }
+    </div>`;
+};
+
 async function selectSession(sessionId, flowId) {
   state.selectedSessionId = sessionId;
   state.selectedSessionFlowId = flowId;
@@ -693,7 +740,12 @@ async function selectSession(sessionId, flowId) {
           .map(
             (a) => `
           <div class="artifact-card">
-            <div><strong>${escapeHtml(a.filename)}</strong> (${escapeHtml(a.content_type)}, ${formatBytes(a.size)})</div>
+            <div>
+              <strong>${escapeHtml(a.filename)}</strong> (${escapeHtml(a.content_type)}, ${formatBytes(a.size)})
+              ${a.magic_type ? `<span class="tag-pill">${escapeHtml(a.magic_type)}</span>` : ""}
+              ${a.magic_mismatch ? `<span class="tag-pill tag-alert">TYPE MISMATCH</span>` : ""}
+              ${a.entropy !== undefined ? `<span class="muted">Entropy: ${a.entropy}</span>` : ""}
+            </div>
             <div class="muted">SHA256: ${escapeHtml(a.sha256)}</div>
             <div class="muted">MD5: ${escapeHtml(a.md5)}</div>
             <div style="margin-top:4px;">
@@ -708,7 +760,10 @@ async function selectSession(sessionId, flowId) {
   const body = $("sessionInspectorBody");
   body.innerHTML = `
     <div style="margin-bottom: 10px; font-family: var(--mono); font-size: 11.5px;">
-      <div><strong>Flow:</strong> ${escapeHtml(sess.flow_id)}</div>
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+        <strong>Flow: ${escapeHtml(sess.flow_id)}</strong>
+        <button class="btn btn-sm" onclick="addToActiveCase('session', ${sessionId})">+ Add to Case</button>
+      </div>
       <div><strong>Client &rarr; Server:</strong> ${sess.client_packets} pkts / ${formatBytes(sess.client_bytes)}</div>
       <div><strong>Server &rarr; Client:</strong> ${sess.server_packets} pkts / ${formatBytes(sess.server_bytes)}</div>
       <div><strong>TCP Reassembly:</strong> ${payload.retransmissions} retransmissions, ${payload.gaps} gaps</div>
@@ -721,7 +776,11 @@ async function selectSession(sessionId, flowId) {
       <button class="btn btn-sm" onclick="setStreamDir('both')">Both</button>
       <button class="btn btn-sm" onclick="setStreamDir('client')">Client Only</button>
       <button class="btn btn-sm" onclick="setStreamDir('server')">Server Only</button>
+      <span class="muted">|</span>
+      <button class="btn btn-sm" onclick="loadSessionStrings(${sessionId})">Strings</button>
+      <button class="btn btn-sm" onclick="loadSessionCreds(${sessionId})">Creds</button>
     </div>
+    <div id="sessionForensicExtra"></div>
     <div id="streamChunksContainer">${renderStreamChunks()}</div>
   `;
 }
@@ -733,7 +792,7 @@ function drawSPIGraph(graphData) {
   const legend = $("spiGraphLegend");
   if (!canvas) return;
   const width = Math.max(300, canvas.parentElement.clientWidth - 20);
-  const height = 115;
+  const height = 135;
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext("2d");
@@ -753,10 +812,10 @@ function drawSPIGraph(graphData) {
     .map((s, idx) => `<span style="color:${SPIGRAPH_COLORS[idx % SPIGRAPH_COLORS.length]};">&#9632; ${escapeHtml(s.name)} (${s.total})</span>`)
     .join("");
 
-  const padL = 36;
-  const padR = 10;
-  const padT = 8;
-  const padB = 18;
+  const padL = 42;
+  const padR = 12;
+  const padT = 10;
+  const padB = 22;
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
   const barW = plotW / buckets.length;
@@ -764,6 +823,22 @@ function drawSPIGraph(graphData) {
   const colTotals = buckets.map((_, bi) => series.reduce((sum, s) => sum + (s.counts[bi] || 0), 0));
   const maxTotal = Math.max(1, ...colTotals);
 
+  // Gridlines + Y-axis labels (sessions)
+  ctx.strokeStyle = "#21262d";
+  ctx.lineWidth = 1;
+  ctx.fillStyle = "#8b949e";
+  ctx.font = "10px Consolas, monospace";
+  ctx.textAlign = "right";
+  for (let i = 0; i <= 4; i++) {
+    const y = padT + (plotH * i) / 4;
+    ctx.beginPath();
+    ctx.moveTo(padL, y);
+    ctx.lineTo(width - padR, y);
+    ctx.stroke();
+    ctx.fillText(String(Math.round(maxTotal * (1 - i / 4))), padL - 5, y + 3);
+  }
+
+  // Stacked bars
   for (let bi = 0; bi < buckets.length; bi++) {
     let yCursor = padT + plotH;
     const x = padL + bi * barW;
@@ -776,6 +851,28 @@ function drawSPIGraph(graphData) {
       ctx.fillRect(x + 1, yCursor, Math.max(2, barW - 2), h);
     }
   }
+
+  // X-axis timestamp ticks
+  ctx.fillStyle = "#8b949e";
+  ctx.textAlign = "center";
+  const tickStep = Math.max(1, Math.floor(buckets.length / 6));
+  for (let bi = 0; bi < buckets.length; bi += tickStep) {
+    const x = padL + (bi + 0.5) * barW;
+    ctx.fillText(formatAxisTime(buckets[bi]), x, height - 6);
+  }
+
+  // Hover breakdown
+  canvas.onmousemove = (ev) => {
+    const rect = canvas.getBoundingClientRect();
+    const mx = ev.clientX - rect.left;
+    const bi = Math.floor(((mx - padL) / plotW) * buckets.length);
+    if (bi >= 0 && bi < buckets.length) {
+      const parts = series
+        .map((s) => (s.counts[bi] ? `${s.name}: ${s.counts[bi]}` : null))
+        .filter(Boolean);
+      $("spiGraphHover").textContent = `${formatAxisTime(buckets[bi])} | Total: ${colTotals[bi]}${parts.length ? " (" + parts.join(", ") + ")" : ""}`;
+    }
+  };
 }
 
 async function loadSPIView() {
@@ -834,7 +931,7 @@ function renderConnectionsGraph(conversations) {
   if (graphAnimId) cancelAnimationFrame(graphAnimId);
 
   const width = Math.max(320, canvas.parentElement.clientWidth);
-  const height = 230;
+  const height = Math.max(110, canvas.parentElement.clientHeight - 34);
   canvas.width = width;
   canvas.height = height;
 
@@ -870,14 +967,36 @@ function renderConnectionsGraph(conversations) {
 
   let draggedNode = null;
   let hoveredNode = null;
+  let isPanning = false;
+  let panStart = { x: 0, y: 0 };
+  const view = { scale: 1, tx: 0, ty: 0 };
+
+  function toWorld(sx, sy) {
+    return { x: (sx - view.tx) / view.scale, y: (sy - view.ty) / view.scale };
+  }
+
+  function zoomBy(factor, cx = width / 2, cy = height / 2) {
+    const nextScale = Math.max(0.35, Math.min(4.0, view.scale * factor));
+    view.tx = cx - ((cx - view.tx) * nextScale) / view.scale;
+    view.ty = cy - ((cy - view.ty) * nextScale) / view.scale;
+    view.scale = nextScale;
+  }
+
+  $("convZoomInBtn").onclick = () => zoomBy(1.25);
+  $("convZoomOutBtn").onclick = () => zoomBy(0.8);
+  $("convZoomResetBtn").onclick = () => {
+    view.scale = 1;
+    view.tx = 0;
+    view.ty = 0;
+  };
 
   function stepPhysics() {
     for (let i = 0; i < nodes.length; i++) {
       for (let j = i + 1; j < nodes.length; j++) {
         const dx = nodes[j].x - nodes[i].x || 0.1;
         const dy = nodes[j].y - nodes[i].y || 0.1;
-        const distSq = Math.max(120, dx * dx + dy * dy);
-        const force = 1800 / distSq;
+        const distSq = Math.max(180, dx * dx + dy * dy);
+        const force = 3600 / distSq;
         const d = Math.sqrt(distSq);
         nodes[i].vx -= (dx / d) * force;
         nodes[i].vy -= (dy / d) * force;
@@ -891,7 +1010,7 @@ function renderConnectionsGraph(conversations) {
       const dx = nb.x - na.x;
       const dy = nb.y - na.y;
       const d = Math.max(1, Math.sqrt(dx * dx + dy * dy));
-      const pull = (d - 85) * 0.015;
+      const pull = (d - 125) * 0.014;
       na.vx += (dx / d) * pull;
       na.vy += (dy / d) * pull;
       nb.vx -= (dx / d) * pull;
@@ -899,23 +1018,30 @@ function renderConnectionsGraph(conversations) {
     }
     for (const n of nodes) {
       if (n === draggedNode) continue;
-      n.vx = (n.vx + (width / 2 - n.x) * 0.004) * 0.82;
-      n.vy = (n.vy + (height / 2 - n.y) * 0.004) * 0.82;
-      n.x = Math.max(24, Math.min(width - 24, n.x + n.vx));
-      n.y = Math.max(20, Math.min(height - 20, n.y + n.vy));
+      n.vx = (n.vx + (width / 2 - n.x) * 0.003) * 0.82;
+      n.vy = (n.vy + (height / 2 - n.y) * 0.003) * 0.82;
+      n.x += n.vx;
+      n.y += n.vy;
     }
   }
 
   function draw() {
+    if (canvas.parentElement.clientHeight - 34 !== canvas.height && canvas.parentElement.clientHeight > 60) {
+      canvas.width = Math.max(320, canvas.parentElement.clientWidth);
+      canvas.height = Math.max(110, canvas.parentElement.clientHeight - 34);
+    }
     stepPhysics();
     const ctx = canvas.getContext("2d");
-    ctx.clearRect(0, 0, width, height);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.save();
+    ctx.translate(view.tx, view.ty);
+    ctx.scale(view.scale, view.scale);
 
     for (const e of edges) {
       const na = nodes[e.a];
       const nb = nodes[e.b];
       ctx.strokeStyle = "rgba(88, 166, 255, 0.38)";
-      ctx.lineWidth = Math.max(1, (e.bytes / maxEdgeBytes) * 5);
+      ctx.lineWidth = Math.max(1, (e.bytes / maxEdgeBytes) * 5) / Math.sqrt(view.scale);
       ctx.beginPath();
       ctx.moveTo(na.x, na.y);
       ctx.lineTo(nb.x, nb.y);
@@ -937,24 +1063,39 @@ function renderConnectionsGraph(conversations) {
       ctx.fillText(n.id, n.x, n.y - n.r - 4);
     }
 
+    ctx.restore();
     graphAnimId = requestAnimationFrame(draw);
   }
 
+  canvas.onwheel = (ev) => {
+    ev.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    zoomBy(ev.deltaY < 0 ? 1.12 : 0.89, ev.clientX - rect.left, ev.clientY - rect.top);
+  };
   canvas.onmousedown = (ev) => {
     const rect = canvas.getBoundingClientRect();
-    const mx = ev.clientX - rect.left;
-    const my = ev.clientY - rect.top;
-    draggedNode = nodes.find((n) => Math.hypot(n.x - mx, n.y - my) <= n.r + 4) || null;
+    const sx = ev.clientX - rect.left;
+    const sy = ev.clientY - rect.top;
+    const w = toWorld(sx, sy);
+    draggedNode = nodes.find((n) => Math.hypot(n.x - w.x, n.y - w.y) <= n.r + 5) || null;
+    if (!draggedNode) {
+      isPanning = true;
+      panStart = { x: sx - view.tx, y: sy - view.ty };
+    }
   };
   canvas.onmousemove = (ev) => {
     const rect = canvas.getBoundingClientRect();
-    const mx = ev.clientX - rect.left;
-    const my = ev.clientY - rect.top;
+    const sx = ev.clientX - rect.left;
+    const sy = ev.clientY - rect.top;
+    const w = toWorld(sx, sy);
     if (draggedNode) {
-      draggedNode.x = mx;
-      draggedNode.y = my;
+      draggedNode.x = w.x;
+      draggedNode.y = w.y;
+    } else if (isPanning) {
+      view.tx = sx - panStart.x;
+      view.ty = sy - panStart.y;
     } else {
-      hoveredNode = nodes.find((n) => Math.hypot(n.x - mx, n.y - my) <= n.r + 4) || null;
+      hoveredNode = nodes.find((n) => Math.hypot(n.x - w.x, n.y - w.y) <= n.r + 5) || null;
       canvas.style.cursor = hoveredNode ? "pointer" : "grab";
     }
   };
@@ -964,6 +1105,7 @@ function renderConnectionsGraph(conversations) {
       loadConversations();
     }
     draggedNode = null;
+    isPanning = false;
   };
 
   draw();
@@ -978,11 +1120,11 @@ async function loadConversations() {
   params.set("limit", "200");
 
   const data = await api(`/api/conversations?${params.toString()}`);
-  $("convCountLabel").textContent = `${data.total} conversations`;
+  $("convCountLabel").textContent = `${data.total} connections`;
   renderConnectionsGraph(data.items);
   const tbody = $("convTableBody");
   if (!data.items.length) {
-    tbody.innerHTML = '<tr><td colspan="11" class="empty-state">No conversations found.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="11" class="empty-state">No connections found.</td></tr>';
     return;
   }
 
@@ -1033,6 +1175,594 @@ window.filterConversationSessions = function (ipA) {
   loadSessions();
 };
 
+async function loadNetworkMap() {
+  const params = new URLSearchParams();
+  if (state.activeCaptureId) params.set("capture_id", String(state.activeCaptureId));
+  const q = $("mapSearchInput").value.trim();
+  if (q) params.set("q", q);
+  const svc = $("mapServiceSelect").value;
+  if (svc) params.set("service", svc);
+  if ($("mapThreatsOnly").checked) params.set("threat_only", "true");
+
+  const data = await api(`/api/map?${params.toString()}`);
+  $("mapSummaryLabel").textContent = `${data.zones.length} zones · ${data.nodes.length} assets · ${data.edges.length} links`;
+  renderNetworkMapCanvas(data);
+}
+
+function renderNetworkMapCanvas(data) {
+  const canvas = $("networkMapCanvas");
+  if (!canvas) return;
+  const width = Math.max(400, canvas.parentElement.clientWidth);
+  const height = Math.max(320, canvas.parentElement.clientHeight - 32);
+  canvas.width = width;
+  canvas.height = height;
+
+  const zones = data.zones || [];
+  const nodes = data.nodes || [];
+  const edges = data.edges || [];
+  const showZones = $("mapShowZones").checked;
+
+  // Compute deterministic zone boxes
+  const cols = Math.max(1, Math.ceil(Math.sqrt(zones.length)));
+  const rows = Math.max(1, Math.ceil(zones.length / cols));
+  const zoneW = (width - 24) / cols;
+  const zoneH = (height - 24) / rows;
+  const zoneBox = {};
+  zones.forEach((z, idx) => {
+    const col = idx % cols;
+    const row = Math.floor(idx / cols);
+    zoneBox[z.id] = {
+      x: z.pinned && z.x !== null ? z.x : 12 + col * zoneW + 6,
+      y: z.pinned && z.y !== null ? z.y : 12 + row * zoneH + 6,
+      w: zoneW - 12,
+      h: zoneH - 12,
+      zone: z,
+    };
+  });
+
+  // Assign positions within zones if not pinned
+  const byZone = {};
+  nodes.forEach((n) => {
+    byZone[n.zone] = byZone[n.zone] || [];
+    byZone[n.zone].push(n);
+  });
+  Object.entries(byZone).forEach(([zid, znodes]) => {
+    const box = zoneBox[zid] || { x: 20, y: 20, w: width - 40, h: height - 40 };
+    znodes.forEach((n, i) => {
+      if (n.x !== null && n.y !== null) return;
+      const gCols = Math.max(1, Math.ceil(Math.sqrt(znodes.length)));
+      const gRows = Math.max(1, Math.ceil(znodes.length / gCols));
+      const c = i % gCols;
+      const r = Math.floor(i / gCols);
+      n.x = box.x + ((c + 0.5) / gCols) * box.w;
+      n.y = box.y + 26 + ((r + 0.5) / gRows) * Math.max(40, box.h - 32);
+    });
+  });
+
+  const nodeByIp = new Map(nodes.map((n) => [n.ip, n]));
+  const maxEdgeBytes = Math.max(1, ...edges.map((e) => e.bytes));
+  let selectedIp = null;
+  let selectedEdge = null;
+  let draggedNode = null;
+  let draggedZone = null;
+  let draggedZoneMoved = false;
+  let zoneDragPrev = { x: 0, y: 0 };
+  let hoveredNode = null;
+  let isPanning = false;
+  let panStart = { x: 0, y: 0 };
+  const view = { scale: 1, tx: 0, ty: 0 };
+
+  function toWorld(sx, sy) {
+    return { x: (sx - view.tx) / view.scale, y: (sy - view.ty) / view.scale };
+  }
+
+  function pointToSegDist(px, py, x1, y1, x2, y2) {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const lenSq = dx * dx + dy * dy;
+    if (!lenSq) return Math.hypot(px - x1, py - y1);
+    const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+  }
+
+  function drawShape(ctx, role, x, y, r) {
+    ctx.beginPath();
+    if (role === "ics_plc") {
+      ctx.moveTo(x, y - r - 2);
+      ctx.lineTo(x + r + 2, y);
+      ctx.lineTo(x, y + r + 2);
+      ctx.lineTo(x - r - 2, y);
+      ctx.closePath();
+    } else if (role === "server") {
+      ctx.rect(x - r, y - r, r * 2, r * 2);
+    } else if (role === "dns_server") {
+      ctx.moveTo(x, y - r - 2);
+      ctx.lineTo(x + r + 2, y + r);
+      ctx.lineTo(x - r - 2, y + r);
+      ctx.closePath();
+    } else {
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+    }
+  }
+
+  function roleColor(role) {
+    if (role === "ics_plc") return "#a371f7";
+    if (role === "server") return "#388bfd";
+    if (role === "dns_server") return "#22d3ee";
+    if (role === "external") return "#f59e0b";
+    return "#3fb950";
+  }
+
+  function draw() {
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, width, height);
+    ctx.save();
+    ctx.translate(view.tx, view.ty);
+    ctx.scale(view.scale, view.scale);
+
+    if (showZones) {
+      Object.values(zoneBox).forEach((b) => {
+        ctx.fillStyle = b.zone.id === "External / Internet" ? "rgba(245, 158, 11, 0.05)" : "rgba(56, 139, 253, 0.05)";
+        ctx.strokeStyle = b.zone.id === "External / Internet" ? "#f59e0b44" : "#30363d";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(b.x, b.y, b.w, b.h, 8);
+        ctx.fill();
+        ctx.stroke();
+
+        // Subtle header bar background + 6-dot drag handle icon
+        ctx.fillStyle = b.zone.id === "External / Internet" ? "rgba(245, 158, 11, 0.10)" : "rgba(56, 139, 253, 0.10)";
+        ctx.beginPath();
+        ctx.roundRect(b.x, b.y, b.w, 22, [8, 8, 0, 0]);
+        ctx.fill();
+
+        ctx.fillStyle = "#6e7681";
+        for (let row = 0; row < 3; row++) {
+          for (let col = 0; col < 2; col++) {
+            ctx.beginPath();
+            ctx.arc(b.x + 10 + col * 4, b.y + 6 + row * 4.5, 1.2, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+
+        ctx.fillStyle = "#8b949e";
+        ctx.font = "11px Consolas, monospace";
+        ctx.textAlign = "left";
+        const vlanTxt = b.zone.vlans.length ? ` · VLAN ${b.zone.vlans.join(",")}` : "";
+        ctx.fillText(`${b.zone.label || b.zone.id}${vlanTxt}`, b.x + 22, b.y + 15);
+      });
+    }
+
+    // Directed edges with arrowheads
+    for (const e of edges) {
+      const s = nodeByIp.get(e.source);
+      const t = nodeByIp.get(e.target);
+      if (!s || !t) continue;
+      const angle = Math.atan2(t.y - s.y, t.x - s.x);
+      const dist = Math.hypot(t.x - s.x, t.y - s.y);
+      if (dist < 4) continue;
+      const tx = t.x - Math.cos(angle) * 14;
+      const ty = t.y - Math.sin(angle) * 14;
+
+      ctx.strokeStyle = e.risk === "alert" ? "#f85149cc" : e.risk === "warn" ? "#d29922aa" : "rgba(88, 166, 255, 0.42)";
+      ctx.lineWidth = Math.max(1.2, (e.bytes / maxEdgeBytes) * 4.5);
+      ctx.beginPath();
+      ctx.moveTo(s.x, s.y);
+      ctx.lineTo(tx, ty);
+      ctx.stroke();
+
+      // Arrowhead
+      const headLen = 7;
+      ctx.fillStyle = ctx.strokeStyle;
+      ctx.beginPath();
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(tx - headLen * Math.cos(angle - Math.PI / 6), ty - headLen * Math.sin(angle - Math.PI / 6));
+      ctx.lineTo(tx - headLen * Math.cos(angle + Math.PI / 6), ty - headLen * Math.sin(angle + Math.PI / 6));
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Nodes
+    ctx.font = "10.5px Consolas, monospace";
+    for (const n of nodes) {
+      const r = 10;
+      if (n.risk === "alert") {
+        ctx.beginPath();
+        ctx.arc(n.x, n.y, r + 5, 0, Math.PI * 2);
+        ctx.strokeStyle = "#f85149";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+      if (n.role === "gateway") {
+        ctx.beginPath();
+        ctx.arc(n.x, n.y, r + 3, 0, Math.PI * 2);
+        ctx.strokeStyle = "#3fb950";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+      drawShape(ctx, n.role, n.x, n.y, r);
+      ctx.fillStyle = roleColor(n.role);
+      ctx.fill();
+      ctx.strokeStyle = n.ip === selectedIp || n === hoveredNode ? "#ffffff" : "#0d1117";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.fillStyle = "#e6edf3";
+      ctx.textAlign = "center";
+      ctx.fillText(n.label, n.x, n.y + r + 13);
+    }
+    ctx.restore();
+  }
+
+  function showEdgeInspector(e) {
+    selectedIp = null;
+    selectedEdge = e;
+    $("mapNodeRiskBadge").textContent = `LINK (${e.risk.toUpperCase()})`;
+    $("mapInspectorBody").innerHTML = `
+      <div style="font-family:var(--mono); font-size:11.5px; display:flex; flex-direction:column; gap:6px;">
+        <div><strong>Source:</strong> ${escapeHtml(e.source)}</div>
+        <div><strong>Destination:</strong> ${escapeHtml(e.target)}</div>
+        <div><strong>Services:</strong> ${escapeHtml(e.services.join(", ") || "-")}</div>
+        <div><strong>Ports:</strong> ${escapeHtml(e.ports.join(", ") || "-")}</div>
+        <div><strong>Sessions:</strong> ${e.sessions}</div>
+        <div><strong>Packets / Bytes:</strong> ${e.packets} pkts / ${formatBytes(e.bytes)}</div>
+        <div><strong>Tags:</strong> ${escapeHtml(e.tags.join(", ") || "-")}</div>
+      </div>
+      <div style="display:flex; gap:8px; margin-top:12px;">
+        <button class="btn btn-sm btn-accent" onclick="filterConversationPackets('${escapeHtml(e.source)}', '${escapeHtml(e.target)}')">Filter Flow Packets</button>
+      </div>
+    `;
+    draw();
+  }
+
+  function showZoneInspector(z) {
+    selectedIp = null;
+    selectedEdge = null;
+    $("mapNodeRiskBadge").textContent = "SUBNET / ZONE";
+    $("mapInspectorBody").innerHTML = `
+      <div style="display:flex; gap:6px; margin-bottom:10px; flex-wrap:wrap;">
+        <input type="text" id="mapZoneLabelInput" value="${escapeHtml(z.custom_label || "")}" placeholder="Subnet name (e.g. OT Plant Floor)..." style="flex:1;" />
+        <button class="btn btn-sm btn-accent" id="mapSaveZoneBtn">Save Name</button>
+      </div>
+      <div style="font-family:var(--mono); font-size:11.5px; display:flex; flex-direction:column; gap:5px;">
+        <div><strong>Zone / Subnet:</strong> ${escapeHtml(z.id)}</div>
+        <div><strong>VLANs:</strong> ${escapeHtml(z.vlans.join(", ") || "-")}</div>
+        <div><strong>Assets in Zone:</strong> ${z.node_count}</div>
+      </div>
+    `;
+    $("mapSaveZoneBtn").addEventListener("click", async () => {
+      await api("/api/map/zone", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ zone_id: z.id, custom_label: $("mapZoneLabelInput").value }),
+      });
+      loadNetworkMap();
+    });
+  }
+
+  function showNodeInspector(n) {
+    selectedIp = n.ip;
+    $("mapNodeRiskBadge").textContent = `${n.role.toUpperCase()} (${n.risk.toUpperCase()})`;
+    const body = $("mapInspectorBody");
+    body.innerHTML = `
+      <div style="display:flex; gap:6px; margin-bottom:10px; flex-wrap:wrap;">
+        <input type="text" id="mapCustomLabelInput" value="${escapeHtml(n.custom_label || "")}" placeholder="Custom asset label..." style="flex:1;" />
+        <select id="mapRoleSelect">
+          <option value="">Auto Role (${escapeHtml(n.role)})</option>
+          <option value="ics_plc">ICS / PLC</option>
+          <option value="server">Server</option>
+          <option value="dns_server">DNS Server</option>
+          <option value="gateway">Gateway</option>
+          <option value="workstation">Workstation</option>
+          <option value="external">External</option>
+        </select>
+        <button class="btn btn-sm btn-accent" id="mapSaveNodeBtn">Save</button>
+      </div>
+      <div style="font-family:var(--mono); font-size:11.5px; display:flex; flex-direction:column; gap:5px;">
+        <div><strong>IP:</strong> ${escapeHtml(n.ip)} (${escapeHtml(n.scope)})</div>
+        <div><strong>Zone:</strong> ${escapeHtml(n.zone)}</div>
+        <div><strong>MACs:</strong> ${escapeHtml(n.macs.join(", ") || "-")}</div>
+        <div><strong>Vendors (OUI):</strong> ${escapeHtml(n.vendors.join(", ") || "-")}</div>
+        <div><strong>Hostnames:</strong> ${escapeHtml(n.hostnames.join(", ") || "-")}</div>
+        <div><strong>Services:</strong> ${escapeHtml(n.services.join(", ") || "-")}</div>
+        <div><strong>VLANs:</strong> ${escapeHtml(n.vlans.join(", ") || "-")}</div>
+        <div><strong>Sensors:</strong> ${escapeHtml(n.sensors.join(", ") || "-")}</div>
+        <div><strong>Traffic:</strong> ${n.outbound_sessions} out / ${n.inbound_sessions} in (${formatBytes(n.bytes)})</div>
+        <div><strong>Tags:</strong> ${escapeHtml(n.tags.join(", ") || "-")}</div>
+      </div>
+      <div style="display:flex; gap:8px; margin-top:12px;">
+        <button class="btn btn-sm btn-accent" onclick="filterByIp('${escapeHtml(n.ip)}')">Filter Packets</button>
+        <button class="btn btn-sm" onclick="applySessionQuickFilter('${escapeHtml(n.ip)}')">Filter Sessions</button>
+      </div>
+    `;
+    $("mapSaveNodeBtn").addEventListener("click", async () => {
+      await api("/api/map/node", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ip: n.ip,
+          custom_label: $("mapCustomLabelInput").value,
+          role_override: $("mapRoleSelect").value,
+          x: n.x,
+          y: n.y,
+          pinned: n.pinned,
+        }),
+      });
+      loadNetworkMap();
+    });
+    draw();
+  }
+
+  canvas.onwheel = (ev) => {
+    ev.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    const mx = ev.clientX - rect.left;
+    const my = ev.clientY - rect.top;
+    const factor = ev.deltaY < 0 ? 1.12 : 0.89;
+    const nextScale = Math.max(0.4, Math.min(4.0, view.scale * factor));
+    view.tx = mx - ((mx - view.tx) * nextScale) / view.scale;
+    view.ty = my - ((my - view.ty) * nextScale) / view.scale;
+    view.scale = nextScale;
+    draw();
+  };
+
+  canvas.onmousedown = (ev) => {
+    const rect = canvas.getBoundingClientRect();
+    const sx = ev.clientX - rect.left;
+    const sy = ev.clientY - rect.top;
+    const w = toWorld(sx, sy);
+    draggedNode = nodes.find((n) => Math.hypot(n.x - w.x, n.y - w.y) <= 14) || null;
+    if (!draggedNode && showZones) {
+      draggedZone =
+        Object.values(zoneBox).find(
+          (b) => w.x >= b.x && w.x <= b.x + b.w && w.y >= b.y && w.y <= b.y + 26
+        ) || null;
+      if (draggedZone) {
+        draggedZoneMoved = false;
+        zoneDragPrev = { x: w.x, y: w.y };
+      }
+    }
+    if (!draggedNode && !draggedZone) {
+      isPanning = true;
+      panStart = { x: sx - view.tx, y: sy - view.ty };
+    }
+  };
+  canvas.onmousemove = (ev) => {
+    const rect = canvas.getBoundingClientRect();
+    const sx = ev.clientX - rect.left;
+    const sy = ev.clientY - rect.top;
+    const w = toWorld(sx, sy);
+    if (draggedNode) {
+      draggedNode.x = w.x;
+      draggedNode.y = w.y;
+      draggedNode.pinned = true;
+      draw();
+    } else if (draggedZone) {
+      const dx = w.x - zoneDragPrev.x;
+      const dy = w.y - zoneDragPrev.y;
+      if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) draggedZoneMoved = true;
+      draggedZone.x += dx;
+      draggedZone.y += dy;
+      zoneDragPrev = { x: w.x, y: w.y };
+      nodes
+        .filter((n) => n.zone === draggedZone.zone.id)
+        .forEach((n) => {
+          n.x += dx;
+          n.y += dy;
+          if (n.pinned) n._movedWithZone = true;
+        });
+      draw();
+    } else if (isPanning) {
+      view.tx = sx - panStart.x;
+      view.ty = sy - panStart.y;
+      draw();
+    } else {
+      hoveredNode = nodes.find((n) => Math.hypot(n.x - w.x, n.y - w.y) <= 14) || null;
+      const hoveredZone =
+        !hoveredNode && showZones
+          ? Object.values(zoneBox).find((b) => w.x >= b.x && w.x <= b.x + b.w && w.y >= b.y && w.y <= b.y + 26)
+          : null;
+      canvas.style.cursor = hoveredNode ? "pointer" : hoveredZone ? "move" : "grab";
+    }
+  };
+  canvas.onmouseup = async (ev) => {
+    if (draggedNode) {
+      const n = draggedNode;
+      draggedNode = null;
+      showNodeInspector(n);
+      await api("/api/map/node", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ip: n.ip, x: n.x, y: n.y, pinned: true }),
+      });
+    } else if (draggedZone) {
+      const b = draggedZone;
+      const moved = draggedZoneMoved;
+      draggedZone = null;
+      if (moved) {
+        await api("/api/map/zone", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ zone_id: b.zone.id, x: b.x, y: b.y, pinned: true }),
+        });
+        for (const n of nodes.filter((nd) => nd.zone === b.zone.id && nd._movedWithZone)) {
+          n._movedWithZone = false;
+          await api("/api/map/node", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ip: n.ip, x: n.x, y: n.y, pinned: true }),
+          });
+        }
+      } else {
+        showZoneInspector(b.zone);
+      }
+    } else if (isPanning) {
+      isPanning = false;
+      const rect = canvas.getBoundingClientRect();
+      const w = toWorld(ev.clientX - rect.left, ev.clientY - rect.top);
+      const hitEdge = edges.find((e) => {
+        const s = nodeByIp.get(e.source);
+        const t = nodeByIp.get(e.target);
+        return s && t && pointToSegDist(w.x, w.y, s.x, s.y, t.x, t.y) <= 8;
+      });
+      if (hitEdge) {
+        showEdgeInspector(hitEdge);
+      }
+    }
+  };
+
+  draw();
+}
+
+async function loadCases() {
+  const [cases, rules] = await Promise.all([api("/api/cases"), api("/api/cases/rules")]);
+  const tbody = $("casesTableBody");
+  if (!cases.length) {
+    tbody.innerHTML = '<tr><td colspan="6" class="empty-state">No investigation cases yet.</td></tr>';
+  } else {
+    tbody.innerHTML = cases
+      .map(
+        (c) => `
+      <tr class="${c.id === state.selectedCaseId ? "selected" : ""}" onclick="selectCase(${c.id})">
+        <td>${c.id}</td>
+        <td>${escapeHtml(c.title)}</td>
+        <td><span class="tag-pill ${c.severity === "high" || c.severity === "critical" ? "tag-alert" : ""}">${escapeHtml(c.severity.toUpperCase())}</span></td>
+        <td>${escapeHtml(c.status)}</td>
+        <td>${c.item_count}</td>
+        <td><button class="btn btn-sm btn-danger" onclick="event.stopPropagation(); deleteCase(${c.id})">Delete</button></td>
+      </tr>`
+      )
+      .join("");
+  }
+
+  const rbody = $("caseRulesTableBody");
+  if (rbody) {
+    rbody.innerHTML = rules.length
+      ? rules
+          .map(
+            (r) => `<tr>
+              <td>${escapeHtml(r.name)}</td>
+              <td><span class="tag-pill">${escapeHtml(r.match_tag)}</span></td>
+              <td>${escapeHtml(r.severity.toUpperCase())}</td>
+              <td>${escapeHtml(r.case_title_template)}</td>
+              <td><button class="btn btn-sm btn-danger" onclick="deleteCaseRule(${r.id})">Delete</button></td>
+            </tr>`
+          )
+          .join("")
+      : '<tr><td colspan="5" class="empty-state">No custom playbooks yet (default auto-triage still catches high-severity tags).</td></tr>';
+  }
+}
+
+window.deleteCaseRule = async function (ruleId) {
+  await api(`/api/cases/rules/${ruleId}`, { method: "DELETE" });
+  loadCases();
+};
+
+window.selectCase = async function (caseId) {
+  state.selectedCaseId = caseId;
+  $("downloadCaseReportBtn").disabled = false;
+  const [detail, timeline] = await Promise.all([
+    api(`/api/cases/${caseId}`),
+    api(`/api/cases/${caseId}/timeline`),
+  ]);
+  const body = $("caseDetailBody");
+  body.innerHTML = `
+    <div style="margin-bottom:10px;">
+      <strong>${escapeHtml(detail.title)}</strong> (${escapeHtml(detail.severity.toUpperCase())})
+      <div class="muted" style="margin-top:4px;">${escapeHtml(detail.description || "No description.")}</div>
+    </div>
+    <h4 style="font-size:12px; margin:8px 0;">Evidence Items (${detail.items.length})</h4>
+    ${
+      detail.items.length
+        ? detail.items
+            .map(
+              (it) => `
+          <div class="artifact-card">
+            <div><strong>${it.item_type.toUpperCase()} #${it.item_id}</strong></div>
+            <div>${escapeHtml(it.summary)}</div>
+            ${it.mitre_technique ? `<div style="color:#f59e0b;">MITRE: ${escapeHtml(it.mitre_technique)}</div>` : ""}
+            ${it.note ? `<div class="muted">Note: ${escapeHtml(it.note)}</div>` : ""}
+          </div>`
+            )
+            .join("")
+        : '<div class="empty-state">No evidence items linked yet. Use "+ Case" in Packets or Sessions.</div>'
+    }
+    <h4 style="font-size:12px; margin:10px 0 6px 0;">Forensic Timeline (${timeline.count} events)</h4>
+    ${
+      timeline.events.length
+        ? timeline.events
+            .map(
+              (ev) => `<div style="font-family:var(--mono); font-size:11px; padding:3px 0; border-bottom:1px solid #21262d;">
+                <span class="muted">${formatTime(ev.timestamp)}</span>
+                <span class="tag-pill">${escapeHtml(ev.service)}</span>
+                ${escapeHtml(ev.src)} &rarr; ${escapeHtml(ev.dst)}
+              </div>`
+            )
+            .join("")
+        : '<div class="muted">No timeline events.</div>'
+    }
+  `;
+  loadCases();
+};
+
+window.deleteCase = async function (caseId) {
+  await api(`/api/cases/${caseId}`, { method: "DELETE" });
+  if (state.selectedCaseId === caseId) {
+    state.selectedCaseId = null;
+    $("downloadCaseReportBtn").disabled = true;
+    $("caseDetailBody").innerHTML = '<div class="empty-state">Select a case to inspect.</div>';
+  }
+  loadCases();
+};
+
+window.addToActiveCase = async function (itemType, itemId) {
+  let caseId = state.selectedCaseId;
+  if (!caseId) {
+    const cases = await api("/api/cases");
+    if (cases.length) {
+      caseId = cases[0].id;
+    } else {
+      const created = await api("/api/cases", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: "Default Investigation", severity: "medium" }),
+      });
+      caseId = created.id;
+    }
+    state.selectedCaseId = caseId;
+  }
+  const note = prompt(`Add ${itemType} #${itemId} to Case #${caseId}. Optional note:`, "") ?? "";
+  await api(`/api/cases/${caseId}/items`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ item_type: itemType, item_id: itemId, note }),
+  });
+};
+
+async function loadSavedHunts() {
+  const hunts = await api("/api/hunts");
+  const pktSel = $("savedPacketHuntsSelect");
+  const sessSel = $("savedSessionHuntsSelect");
+  if (pktSel) {
+    pktSel.innerHTML = '<option value="">Saved Hunts...</option>';
+    hunts.filter((h) => h.target === "packets").forEach((h) => {
+      const opt = document.createElement("option");
+      opt.value = h.query;
+      opt.textContent = h.name;
+      pktSel.appendChild(opt);
+    });
+  }
+  if (sessSel) {
+    sessSel.innerHTML = '<option value="">Saved Hunts...</option>';
+    hunts.filter((h) => h.target === "sessions").forEach((h) => {
+      const opt = document.createElement("option");
+      opt.value = h.query;
+      opt.textContent = h.name;
+      sessSel.appendChild(opt);
+    });
+  }
+}
+
 async function loadIntel() {
   const [iocs, rules] = await Promise.all([api("/api/intel/iocs"), api("/api/intel/rules")]);
   $("iocTableBody").innerHTML = iocs.length
@@ -1060,6 +1790,28 @@ async function loadIntel() {
         )
         .join("")
     : '<tr><td colspan="4" class="empty-state">No signature rules configured.</td></tr>';
+
+  if (state.activeCaptureId) {
+    const arts = await api(`/api/captures/${state.activeCaptureId}/artifacts`);
+    $("captureArtifactsCount").textContent = `${arts.count} artifacts`;
+    $("captureArtifactsBody").innerHTML = arts.items.length
+      ? arts.items
+          .map(
+            (a) => `<tr>
+              <td>#${a.session_id}</td>
+              <td>${escapeHtml(a.filename)}</td>
+              <td>${escapeHtml(a.content_type)}</td>
+              <td>${formatBytes(a.size)}</td>
+              <td>${escapeHtml(a.sha256)}</td>
+              <td><a class="btn btn-sm" href="/api/sessions/${a.session_id}/artifacts/${a.index}/download">Download</a></td>
+            </tr>`
+          )
+          .join("")
+      : '<tr><td colspan="6" class="empty-state">No carved HTTP artifacts in this capture.</td></tr>';
+  } else {
+    $("captureArtifactsCount").textContent = "Select a capture";
+    $("captureArtifactsBody").innerHTML = '<tr><td colspan="6" class="empty-state">Select a capture to view carved artifacts.</td></tr>';
+  }
 }
 
 window.deleteIoc = async function (id) {
@@ -1074,8 +1826,55 @@ window.deleteRule = async function (id) {
 
 async function loadLiveAndWatch() {
   try {
-    const [watch, live] = await Promise.all([api("/api/live/watch"), api("/api/live/interfaces")]);
+    const [watch, live, health, settings, sensors] = await Promise.all([
+      api("/api/live/watch"),
+      api("/api/live/interfaces"),
+      api("/api/health/details"),
+      api("/api/settings"),
+      api("/api/live/sensors"),
+    ]);
     $("watchStatusText").textContent = `${watch.watch_dir} (${watch.pending_files.length} pending)`;
+    $("opsHealthText").textContent = `DB: ${formatBytes(health.db_size_bytes)} | Captures: ${formatBytes(health.captures_size_bytes)} | Free Disk: ${formatBytes(health.disk_free_bytes)} | Plugins: ${health.plugins_loaded.length}`;
+    $("settingCarveHttp").checked = settings.carve_http;
+    $("settingRedactPii").checked = settings.redact_pii;
+    $("settingAutoCase").checked = settings.auto_case_on_ingest;
+    if ($("deploySensorServer") && !$("deploySensorServer").value) {
+      $("deploySensorServer").value = window.location.origin;
+    }
+    if ($("connectedSensorsList")) {
+      $("connectedSensorsList").innerHTML = sensors.length
+        ? sensors
+            .map(
+              (s) =>
+                `<span class="tag-pill" style="border-color:${s.online ? "#3fb950" : "#8b949e"}; color:${s.online ? "#7ee787" : "#8b949e"};">${s.online ? "●" : "○"} ${escapeHtml(s.sensor_name)} (${escapeHtml(s.interface || "-")})</span>`
+            )
+            .join("")
+        : '<span class="muted">No remote sensors reporting yet</span>';
+    }
+    updateSensorPreview();
+    try {
+      const [authSt, auditRows] = await Promise.all([api("/api/auth/status"), api("/api/auth/audit?limit=30")]);
+      if ($("authStatusBadge")) {
+        $("authStatusBadge").textContent = authSt.auth_enabled
+          ? `Auth: ON (${authSt.user ? authSt.user.username : "Guest"})`
+          : "Auth: Local Single-User Mode";
+      }
+      if ($("auditLogBody")) {
+        $("auditLogBody").innerHTML = auditRows.length
+          ? auditRows
+              .map(
+                (a) => `<tr>
+                  <td>${formatTime(a.created_at)}</td>
+                  <td>${escapeHtml(a.username)}</td>
+                  <td>${escapeHtml(a.action)}</td>
+                  <td>${escapeHtml(a.resource)}</td>
+                  <td>${escapeHtml(a.detail)}</td>
+                </tr>`
+              )
+              .join("")
+          : '<tr><td colspan="5" class="empty-state">No audit events recorded yet.</td></tr>';
+      }
+    } catch (_) {}
     const sel = $("liveIfaceSelect");
     sel.innerHTML = "";
     if (live.available && live.interfaces.length) {
@@ -1095,6 +1894,36 @@ async function loadLiveAndWatch() {
       $("liveStatusText").textContent = live.message || "dumpcap/tshark not found";
     }
   } catch (_) {}
+}
+
+function buildSensorInstallerUrl() {
+  const params = new URLSearchParams({
+    os: $("deploySensorOs").value,
+    server_url: $("deploySensorServer").value.trim() || window.location.origin,
+    sensor_name: $("deploySensorName").value.trim() || "sensor-01",
+    interface: $("deploySensorIface").value.trim() || "eth0",
+    interval: $("deploySensorInterval").value.trim() || "30",
+    compress: "true",
+  });
+  const bpf = $("deploySensorBpf").value.trim();
+  if (bpf) params.set("bpf", bpf);
+  const key = $("deploySensorKey").value.trim();
+  if (key) params.set("api_key", key);
+  return `${($("deploySensorServer").value.trim() || window.location.origin).replace(/\/$/, "")}/api/live/sensor/installer?${params.toString()}`;
+}
+
+function getSensorOneLiner() {
+  const url = buildSensorInstallerUrl();
+  if ($("deploySensorOs").value === "windows") {
+    return `powershell -ExecutionPolicy Bypass -Command "irm '${url}' | iex"`;
+  }
+  return `curl -fsSL '${url}' | sudo bash`;
+}
+
+function updateSensorPreview() {
+  if ($("deploySensorPreview")) {
+    $("deploySensorPreview").textContent = getSensorOneLiner();
+  }
 }
 
 async function loadStats() {
@@ -1192,6 +2021,8 @@ async function refreshActiveTab() {
   else if (state.activeTab === "sessions") await loadSessions();
   else if (state.activeTab === "spiview") await loadSPIView();
   else if (state.activeTab === "conversations") await loadConversations();
+  else if (state.activeTab === "map") await loadNetworkMap();
+  else if (state.activeTab === "cases") await loadCases();
   else if (state.activeTab === "intel") await loadIntel();
   else if (state.activeTab === "stats") await loadStats();
   else if (state.activeTab === "captures") {
@@ -1259,6 +2090,53 @@ function initEvents() {
   $("exportPacketsBtn").addEventListener("click", () => {
     const params = buildPacketParams(false);
     window.location.href = `/api/packets/export?${params.toString()}`;
+  });
+  $("exportPacketsCsvBtn").addEventListener("click", () => {
+    const params = buildPacketParams(false);
+    window.location.href = `/api/packets/export/csv?${params.toString()}`;
+  });
+  $("exportPacketsJsonlBtn").addEventListener("click", () => {
+    const params = buildPacketParams(false);
+    window.location.href = `/api/packets/export/jsonl?${params.toString()}`;
+  });
+  $("exportSessionsCsvBtn").addEventListener("click", () => {
+    const params = new URLSearchParams();
+    if (state.activeCaptureId) params.set("capture_id", String(state.activeCaptureId));
+    const q = $("sessionSearchInput").value.trim();
+    if (q) params.set("q", q);
+    window.location.href = `/api/sessions/export/csv?${params.toString()}`;
+  });
+  $("exportSessionsJsonlBtn").addEventListener("click", () => {
+    const params = new URLSearchParams();
+    if (state.activeCaptureId) params.set("capture_id", String(state.activeCaptureId));
+    const q = $("sessionSearchInput").value.trim();
+    if (q) params.set("q", q);
+    window.location.href = `/api/sessions/export/jsonl?${params.toString()}`;
+  });
+  $("exportStixBtn").addEventListener("click", () => {
+    window.location.href = "/api/intel/stix";
+  });
+  $("importLogsInput").addEventListener("change", async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const form = new FormData();
+    form.append("file", file);
+    const res = await api("/api/intel/import-logs", { method: "POST", body: form });
+    $("intelScanStatus").textContent = `Imported ${res.imported_sessions} log sessions (Capture #${res.capture_id}).`;
+    await loadCaptures();
+    e.target.value = "";
+  });
+  $("saveSettingsBtn").addEventListener("click", async () => {
+    await api("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        carve_http: $("settingCarveHttp").checked,
+        redact_pii: $("settingRedactPii").checked,
+        auto_case_on_ingest: $("settingAutoCase").checked,
+      }),
+    });
+    $("opsHealthText").textContent += " | Settings saved";
   });
 
   document.querySelectorAll(".chip[data-filter]").forEach((chip) => {
@@ -1473,6 +2351,199 @@ function initEvents() {
     if (e.key === "Enter") loadSPIView();
   });
 
+  $("mapRefreshBtn").addEventListener("click", loadNetworkMap);
+  $("mapServiceSelect").addEventListener("change", loadNetworkMap);
+  $("mapThreatsOnly").addEventListener("change", loadNetworkMap);
+  $("mapShowZones").addEventListener("change", loadNetworkMap);
+  $("mapSearchInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") loadNetworkMap();
+  });
+  $("mapResetLayoutBtn").addEventListener("click", async () => {
+    await api("/api/map/layout", { method: "DELETE" });
+    loadNetworkMap();
+  });
+
+  function mapExportUrl(fmt) {
+    const params = new URLSearchParams({ format: fmt });
+    if (state.activeCaptureId) params.set("capture_id", String(state.activeCaptureId));
+    const q = $("mapSearchInput").value.trim();
+    if (q) params.set("q", q);
+    const svc = $("mapServiceSelect").value;
+    if (svc) params.set("service", svc);
+    if ($("mapThreatsOnly").checked) params.set("threat_only", "true");
+    return `/api/map/export?${params.toString()}`;
+  }
+
+  $("mapExportPngBtn").addEventListener("click", () => {
+    const canvas = $("networkMapCanvas");
+    if (!canvas) return;
+    const tmp = document.createElement("canvas");
+    tmp.width = canvas.width;
+    tmp.height = canvas.height;
+    const tctx = tmp.getContext("2d");
+    tctx.fillStyle = "#0b1117";
+    tctx.fillRect(0, 0, tmp.width, tmp.height);
+    tctx.drawImage(canvas, 0, 0);
+    const a = document.createElement("a");
+    a.href = tmp.toDataURL("image/png");
+    a.download = "packetscope_network_map.png";
+    a.click();
+  });
+  $("mapExportJsonBtn").addEventListener("click", () => { window.location.href = mapExportUrl("json"); });
+  $("mapExportGraphmlBtn").addEventListener("click", () => { window.location.href = mapExportUrl("graphml"); });
+  $("mapExportMermaidBtn").addEventListener("click", () => { window.location.href = mapExportUrl("mermaid"); });
+
+  $("createCaseBtn").addEventListener("click", async () => {
+    const title = $("caseTitleInput").value.trim();
+    if (!title) return;
+    await api("/api/cases", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title,
+        severity: $("caseSeveritySelect").value,
+        description: $("caseDescInput").value.trim(),
+      }),
+    });
+    $("caseTitleInput").value = "";
+    $("caseDescInput").value = "";
+    loadCases();
+  });
+
+  $("downloadCaseReportBtn").addEventListener("click", () => {
+    if (!state.selectedCaseId) return;
+    window.location.href = `/api/cases/${state.selectedCaseId}/report`;
+  });
+
+  $("autoTriageBtn").addEventListener("click", async () => {
+    if (!state.activeCaptureId) {
+      $("caseAutoStatus").textContent = "Select a capture first.";
+      return;
+    }
+    const res = await api(`/api/cases/auto-triage/${state.activeCaptureId}`, { method: "POST" });
+    $("caseAutoStatus").textContent = `Auto-triage created/updated ${res.cases_created.length} case(s).`;
+    loadCases();
+  });
+
+  $("addCaseRuleBtn").addEventListener("click", async () => {
+    const name = $("caseRuleNameInput").value.trim();
+    const matchTag = $("caseRuleTagInput").value.trim();
+    if (!name || !matchTag) return;
+    await api("/api/cases/rules", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name,
+        match_tag: matchTag,
+        severity: $("caseRuleSevSelect").value,
+        case_title_template: $("caseRuleTplInput").value.trim() || "Playbook Alert: {tag} ({dst_ip})",
+      }),
+    });
+    $("caseRuleNameInput").value = "";
+    $("caseRuleTagInput").value = "";
+    loadCases();
+  });
+
+  async function promoteHunt(target, query) {
+    const q = (query || "").trim();
+    if (!q) return;
+    const title = prompt("Case title for promoted hunt:", `Hunt: ${q.slice(0, 40)}`);
+    if (!title) return;
+    const res = await api("/api/cases/promote-hunt", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title,
+        target,
+        query: q,
+        capture_id: state.activeCaptureId,
+      }),
+    });
+    state.selectedCaseId = res.case_id;
+    switchTab("cases");
+    await loadCases();
+    selectCase(res.case_id);
+  }
+
+  $("promotePacketHuntBtn").addEventListener("click", () => promoteHunt("packets", $("displayFilterInput").value));
+  $("promoteSessionHuntBtn").addEventListener("click", () => promoteHunt("sessions", $("sessionSearchInput").value));
+
+  ["deploySensorOs", "deploySensorServer", "deploySensorName", "deploySensorIface", "deploySensorInterval", "deploySensorBpf", "deploySensorKey"].forEach((id) => {
+    $(id).addEventListener("input", updateSensorPreview);
+    $(id).addEventListener("change", updateSensorPreview);
+  });
+  $("copySensorCmdBtn").addEventListener("click", async () => {
+    const cmd = getSensorOneLiner();
+    try {
+      await navigator.clipboard.writeText(cmd);
+      $("copySensorCmdBtn").textContent = "Copied!";
+      setTimeout(() => { $("copySensorCmdBtn").textContent = "Copy One-Liner"; }, 1200);
+    } catch (_) {}
+  });
+  $("downloadInstallerBtn").addEventListener("click", () => {
+    window.location.href = buildSensorInstallerUrl();
+  });
+  $("downloadSensorPyBtn").addEventListener("click", () => {
+    window.location.href = "/api/live/sensor/script";
+  });
+
+  $("runDiffBtn").addEventListener("click", async () => {
+    const b = $("diffBaselineSelect").value;
+    const t = $("diffTargetSelect").value;
+    if (!b || !t) return;
+    const res = await api(`/api/captures/diff?baseline_id=${b}&target_id=${t}`);
+    $("diffResultsBox").innerHTML = `
+      <strong>New IPs (${res.new_ips.length}):</strong> ${escapeHtml(res.new_ips.join(", ") || "None")} |
+      <strong>New External (${res.new_external_ips.length}):</strong> ${escapeHtml(res.new_external_ips.join(", ") || "None")} |
+      <strong>New Ports (${res.new_dst_ports.length}):</strong> ${escapeHtml(res.new_dst_ports.join(", ") || "None")} |
+      <strong>New JA3 (${res.new_ja3.length}):</strong> ${escapeHtml(res.new_ja3.join(", ") || "None")} |
+      <strong>New Domains (${res.new_domains.length}):</strong> ${escapeHtml(res.new_domains.join(", ") || "None")}
+    `;
+  });
+
+  $("savedPacketHuntsSelect").addEventListener("change", (e) => {
+    if (!e.target.value) return;
+    $("displayFilterInput").value = e.target.value;
+    state.displayFilter = e.target.value;
+    state.packetPage = 0;
+    loadPackets();
+    e.target.value = "";
+  });
+
+  $("savePacketHuntBtn").addEventListener("click", async () => {
+    const q = $("displayFilterInput").value.trim();
+    if (!q) return;
+    const name = prompt("Name this Packet Hunt query:", q.slice(0, 30));
+    if (!name) return;
+    await api("/api/hunts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, target: "packets", query: q }),
+    });
+    loadSavedHunts();
+  });
+
+  $("savedSessionHuntsSelect").addEventListener("change", (e) => {
+    if (!e.target.value) return;
+    $("sessionSearchInput").value = e.target.value;
+    state.sessionPage = 0;
+    loadSessions();
+    e.target.value = "";
+  });
+
+  $("saveSessionHuntBtn").addEventListener("click", async () => {
+    const q = $("sessionSearchInput").value.trim();
+    if (!q) return;
+    const name = prompt("Name this Session Hunt query:", q.slice(0, 30));
+    if (!name) return;
+    await api("/api/hunts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, target: "sessions", query: q }),
+    });
+    loadSavedHunts();
+  });
+
   $("addIocBtn").addEventListener("click", async () => {
     const val = $("iocValueInput").value.trim();
     if (!val) return;
@@ -1516,6 +2587,12 @@ function initEvents() {
     $("intelScanStatus").textContent = `Scan complete: ${res.matched_sessions} session(s) matched.`;
   });
 
+  $("loadStarterPackBtn").addEventListener("click", async () => {
+    const res = await api("/api/intel/starter-pack", { method: "POST" });
+    $("intelScanStatus").textContent = `Loaded starter pack: +${res.rules_added} rule(s), +${res.playbooks_added} playbook(s).`;
+    loadIntel();
+  });
+
   $("scanWatchBtn").addEventListener("click", async () => {
     const res = await api("/api/live/watch/scan", { method: "POST" });
     await loadCaptures();
@@ -1530,6 +2607,7 @@ function initEvents() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         interface: $("liveIfaceSelect").value,
+        bpf_filter: $("liveBpfInput").value.trim() || null,
         duration_sec: Number($("liveDurationInput").value) || 5,
       }),
     });
@@ -1562,7 +2640,29 @@ function initEvents() {
   $("toggleConvGraphBtn").addEventListener("click", () => {
     state.showConvGraph = !state.showConvGraph;
     $("convGraphPane").style.display = state.showConvGraph ? "flex" : "none";
+    $("convSplitter").style.display = state.showConvGraph ? "flex" : "none";
     if (state.showConvGraph) loadConversations();
+  });
+
+  // Draggable vertical splitter between Connections Graph and Conversations table
+  const convSplitter = $("convSplitter");
+  let resizingConv = false;
+  convSplitter.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    resizingConv = true;
+    document.body.style.cursor = "row-resize";
+  });
+  window.addEventListener("mousemove", (e) => {
+    if (!resizingConv) return;
+    const layoutRect = $("convLayout").getBoundingClientRect();
+    const newH = Math.max(120, Math.min(layoutRect.height - 130, e.clientY - layoutRect.top));
+    $("convGraphPane").style.height = `${newH}px`;
+  });
+  window.addEventListener("mouseup", () => {
+    if (resizingConv) {
+      resizingConv = false;
+      document.body.style.cursor = "";
+    }
   });
 
   $("convSearchBtn").addEventListener("click", loadConversations);
@@ -1574,8 +2674,44 @@ function initEvents() {
   $("refreshCapturesBtn").addEventListener("click", loadCaptures);
 }
 
+function initTooltips() {
+  const tip = document.createElement("div");
+  tip.className = "ps-tooltip";
+  document.body.appendChild(tip);
+
+  let activeTarget = null;
+  document.addEventListener("mouseover", (e) => {
+    const el = e.target.closest("button[title], label.btn[title], [data-tip]");
+    if (!el) return;
+    const text = el.getAttribute("data-tip") || el.getAttribute("title");
+    if (!text) return;
+    if (el.hasAttribute("title")) {
+      el.setAttribute("data-tip", text);
+      el.removeAttribute("title");
+    }
+    activeTarget = el;
+    tip.textContent = text;
+    tip.classList.add("visible");
+    const rect = el.getBoundingClientRect();
+    const tipRect = tip.getBoundingClientRect();
+    const top = rect.top - tipRect.height - 6 > 4 ? rect.top - tipRect.height - 6 : rect.bottom + 6;
+    const left = Math.max(6, Math.min(window.innerWidth - tipRect.width - 6, rect.left + rect.width / 2 - tipRect.width / 2));
+    tip.style.top = `${top}px`;
+    tip.style.left = `${left}px`;
+  });
+
+  document.addEventListener("mouseout", (e) => {
+    if (activeTarget && !activeTarget.contains(e.relatedTarget)) {
+      tip.classList.remove("visible");
+      activeTarget = null;
+    }
+  });
+}
+
 (async function boot() {
+  initTooltips();
   initEvents();
   await loadCaptures();
+  await loadSavedHunts();
   await refreshActiveTab();
 })();
