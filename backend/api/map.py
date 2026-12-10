@@ -401,7 +401,7 @@ def export_network_map(
         '  <key id="vendors" for="node" attr.name="vendors" attr.type="string"/>',
         '  <key id="services" for="edge" attr.name="services" attr.type="string"/>',
         '  <key id="bytes" for="edge" attr.name="bytes" attr.type="long"/>',
-        '  <graph id="PacketScopeMap" edgedefault="directed">',
+        '  <graph id="WireChiselMap" edgedefault="directed">',
     ]
     for n in data["nodes"]:
         nid = html.escape(n["ip"])
