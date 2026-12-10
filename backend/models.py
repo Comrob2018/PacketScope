@@ -248,6 +248,8 @@ class CaseRule(Base):
     match_tag = Column(String(128), nullable=False)  # e.g. ics-write, metasploit-port, beaconing-suspect
     severity = Column(String(32), nullable=False, default="high")
     case_title_template = Column(String(255), nullable=False, default="Playbook Alert: {tag} ({dst_ip})")
+    auto_legal_hold = Column(Boolean, nullable=False, default=False)
+    notify_webhook = Column(Boolean, nullable=False, default=False)
     enabled = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
 
