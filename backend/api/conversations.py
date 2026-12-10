@@ -73,12 +73,21 @@ def list_conversations(
             entry["last_seen"] = s.last_seen
 
     items = []
-    q_lower = q.strip().lower() if q and q.strip() else None
+    q_terms = q.strip().lower().split() if q and q.strip() else []
     for entry in conv_map.values():
         protos = sorted(entry["protocols"])
-        if q_lower:
+        if q_terms:
             haystack = f"{entry['ip_a']} {entry['ip_b']} {' '.join(protos)}".lower()
-            if q_lower not in haystack:
+            skip = False
+            for t in q_terms:
+                if t.startswith("!") and len(t) > 1:
+                    if t[1:] in haystack:
+                        skip = True
+                        break
+                elif t not in haystack:
+                    skip = True
+                    break
+            if skip:
                 continue
         dur = max(0.0, (entry["last_seen"] - entry["first_seen"]).total_seconds())
         items.append(
