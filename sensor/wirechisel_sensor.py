@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""PacketScope Remote Sensor Agent.
+"""WireChisel Remote Sensor Agent.
 
 Captures network traffic in rolling intervals using tcpdump, dumpcap, or tshark,
 spools captures locally for backpressure resilience, and ships them to a
-central PacketScope server.
+central WireChisel server.
 
 Zero third-party dependencies required (Python 3.10+ stdlib only).
 
 Example:
-    python packetscope_sensor.py \
+    python wirechisel_sensor.py \
         --server http://10.0.0.5:8000 \
         --interface eth0 \
         --interval 30 \
@@ -102,7 +102,7 @@ def upload_capture(
     timeout: int = 30,
     api_key: str | None = None,
 ) -> int:
-    boundary = f"----PacketScopeBoundary{uuid.uuid4().hex}"
+    boundary = f"----WireChiselBoundary{uuid.uuid4().hex}"
     qs = urllib.parse.urlencode(
         {
             "auto_ingest": "true",
@@ -192,17 +192,17 @@ def send_heartbeat(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="PacketScope Remote Sensor Agent")
-    parser.add_argument("--server", required=True, help="PacketScope server URL (e.g. http://10.0.0.5:8000)")
+    parser = argparse.ArgumentParser(description="WireChisel Remote Sensor Agent")
+    parser.add_argument("--server", required=True, help="WireChisel server URL (e.g. http://10.0.0.5:8000)")
     parser.add_argument("--interface", "-i", default="eth0", help="Network interface to capture on")
     parser.add_argument("--interval", "-G", type=int, default=30, help="Capture chunk duration in seconds")
     parser.add_argument("--bpf", "-f", default=None, help="Optional BPF capture filter (e.g. 'not port 8000')")
     parser.add_argument("--snaplen", "-s", type=int, default=0, help="Snap length in bytes (0 = full packet)")
     parser.add_argument("--sensor-name", default=socket.gethostname(), help="Sensor identifier sent to server")
-    parser.add_argument("--spool-dir", default="./packetscope_spool", help="Local spool directory for backpressure")
+    parser.add_argument("--spool-dir", default="./wirechisel_spool", help="Local spool directory for backpressure")
     parser.add_argument("--tool", choices=["tcpdump", "dumpcap", "tshark"], default=None, help="Force capture tool")
     parser.add_argument("--compress", action="store_true", help="Gzip-compress captures before upload")
-    parser.add_argument("--api-key", default=os.environ.get("PACKETSCOPE_SENSOR_KEY"), help="Optional X-Sensor-Key for authenticated uploads")
+    parser.add_argument("--api-key", default=os.environ.get("WIRECHISEL_SENSOR_KEY"), help="Optional X-Sensor-Key for authenticated uploads")
     parser.add_argument("--once", action="store_true", help="Run a single capture cycle and exit")
     args = parser.parse_args()
 
@@ -213,7 +213,7 @@ def main() -> int:
     spool_dir = Path(args.spool_dir)
     spool_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"[sensor] Starting PacketScope sensor '{args.sensor_name}' using {kind} ({tool}) on {args.interface}")
+    print(f"[sensor] Starting WireChisel sensor '{args.sensor_name}' using {kind} ({tool}) on {args.interface}")
     print(f"[sensor] Shipping to {args.server} | spool={spool_dir}")
 
     while _RUNNING:
