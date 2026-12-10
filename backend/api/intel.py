@@ -361,9 +361,18 @@ STARTER_RULES = [
 ]
 
 STARTER_PLAYBOOKS = [
-    {"name": "ICS Unauthorized Write", "match_tag": "ics-write", "severity": "critical", "case_title_template": "OT Alert: {tag} on {dst_ip}"},
-    {"name": "Metasploit C2 Port", "match_tag": "metasploit-port", "severity": "critical", "case_title_template": "C2 Alert: Metasploit Port 4444 ({dst_ip})"},
-    {"name": "Periodic Beaconing", "match_tag": "beaconing-suspect", "severity": "high", "case_title_template": "Beaconing Suspect: {src_ip} -> {dst_ip}"},
+    {"name": "ICS Unauthorized Write", "match_tag": "ics-write", "severity": "critical", "case_title_template": "OT Alert: {tag} on {dst_ip}", "auto_legal_hold": True, "notify_webhook": True},
+    {"name": "External Access to OT Asset", "match_tag": "ics-ot,external-src", "severity": "critical", "case_title_template": "External OT Access ({src_ip} -> {dst_ip})", "auto_legal_hold": True, "notify_webhook": True},
+    {"name": "Metasploit C2 Port", "match_tag": "metasploit-port", "severity": "critical", "case_title_template": "C2 Alert: Metasploit Port 4444 ({dst_ip})", "auto_legal_hold": True, "notify_webhook": True},
+    {"name": "Cleartext Credentials Exposed", "match_tag": "cleartext-creds", "severity": "critical", "case_title_template": "Cleartext Credentials Exposed ({src_ip} -> {dst_ip})", "auto_legal_hold": False, "notify_webhook": True},
+    {"name": "Potential Data Exfiltration", "match_tag": "exfil-suspect", "severity": "critical", "case_title_template": "Potential Data Exfiltration ({src_ip} -> {dst_ip})", "auto_legal_hold": True, "notify_webhook": True},
+    {"name": "IOC Watchlist Hit", "match_tag": "ioc-match", "severity": "critical", "case_title_template": "IOC Watchlist Hit ({dst_ip})", "auto_legal_hold": True, "notify_webhook": True},
+    {"name": "Periodic Beaconing", "match_tag": "beaconing-suspect", "severity": "high", "case_title_template": "Beaconing Suspect: {src_ip} -> {dst_ip}", "auto_legal_hold": False, "notify_webhook": True},
+    {"name": "DNS Tunneling Suspect", "match_tag": "high-entropy-dns", "severity": "high", "case_title_template": "DNS Tunneling Suspect ({src_ip})", "auto_legal_hold": False, "notify_webhook": False},
+    {"name": "Port Scan Detected", "match_tag": "port-scan", "severity": "medium", "case_title_template": "Port Scan Detected ({src_ip} -> {dst_ip})", "auto_legal_hold": False, "notify_webhook": False},
+    {"name": "Self-Signed TLS Certificate", "match_tag": "self-signed-cert", "severity": "medium", "case_title_template": "Self-Signed TLS Certificate ({dst_ip})", "auto_legal_hold": False, "notify_webhook": False},
+    {"name": "Expired TLS Certificate", "match_tag": "expired-cert", "severity": "medium", "case_title_template": "Expired TLS Certificate ({dst_ip})", "auto_legal_hold": False, "notify_webhook": False},
+    {"name": "Non-Standard Service Port", "match_tag": "non-standard-port", "severity": "medium", "case_title_template": "Non-Standard Service Port ({dst_ip})", "auto_legal_hold": False, "notify_webhook": False},
 ]
 
 
