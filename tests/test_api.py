@@ -44,6 +44,19 @@ def test_full_api_workflow(sample_pcap, sample_pcapng):
         assert r.status_code == 200
         assert r.json()["total"] == 2
 
+        # Negative (!) filter in Packets, Sessions, and Conversations
+        r_not_tcp = client.get(f"/api/packets?capture_id={cap_id}&filter=!tcp")
+        assert r_not_tcp.status_code == 200
+        assert r_not_tcp.json()["total"] == 2  # DNS (UDP) + ICMP
+
+        r_sess_not_tcp = client.get(f"/api/sessions?capture_id={cap_id}&q=!tcp")
+        assert r_sess_not_tcp.status_code == 200
+        assert r_sess_not_tcp.json()["total"] == 2  # DNS + ICMP sessions
+
+        r_conv_not_dns = client.get(f"/api/conversations?capture_id={cap_id}&q=!DNS")
+        assert r_conv_not_dns.status_code == 200
+        assert r_conv_not_dns.json()["total"] == 1
+
         # Invalid filter returns 400
         r = client.get(f"/api/packets?capture_id={cap_id}&filter=bad.field == 1")
         assert r.status_code == 400
@@ -236,3 +249,361 @@ def test_beaconing_intel_notes_spigraph_and_watch(tmp_path):
         # Watch folder & Live interfaces
         assert client.get("/api/live/watch").status_code == 200
         assert client.get("/api/live/interfaces").status_code == 200
+
+        # Community ID + Encryption Status on session
+        assert http_s["metadata_json"]["community_id"].startswith("1:")
+        assert http_s["metadata_json"]["encryption_status"] == "Cleartext"
+
+        # CSV & JSONL exports
+        assert client.get(f"/api/packets/export/csv?capture_id={cap_id}").status_code == 200
+        assert client.get(f"/api/packets/export/jsonl?capture_id={cap_id}").status_code == 200
+        assert client.get(f"/api/sessions/export/csv?capture_id={cap_id}").status_code == 200
+        assert client.get(f"/api/sessions/export/jsonl?capture_id={cap_id}").status_code == 200
+
+        # STIX 2.1 export + Webhooks + Suricata EVE log import
+        stix = client.get("/api/intel/stix").json()
+        assert stix["type"] == "bundle" and len(stix["objects"]) >= 1
+        wh = client.post("/api/intel/webhooks", json={"url": "http://127.0.0.1:9999/hook"})
+        assert wh.status_code == 201
+        assert client.delete(f"/api/intel/webhooks/{wh.json()['id']}").status_code == 204
+        eve_line = '{"event_type":"alert","src_ip":"10.1.1.1","dest_ip":"203.0.113.5","src_port":1234,"dest_port":443,"proto":"TCP","alert":{"signature":"Test"}}\n'
+        imp = client.post("/api/intel/import-logs", files={"file": ("eve.json", eve_line.encode(), "application/json")})
+        assert imp.status_code == 200 and imp.json()["imported_sessions"] == 1
+
+        # Legal Hold blocks delete, Keylog upload, Settings, Health Details
+        assert client.post(f"/api/captures/{cap_id}/legal-hold?hold=true").json()["legal_hold"] is True
+        assert client.delete(f"/api/captures/{cap_id}").status_code == 409
+        assert client.post(f"/api/captures/{cap_id}/legal-hold?hold=false").json()["legal_hold"] is False
+        kl = client.post(f"/api/captures/{cap_id}/keylog", files={"file": ("ssl.log", b"CLIENT_RANDOM 00 11\n", "text/plain")})
+        assert kl.status_code == 200 and kl.json()["keylog_path"] is not None
+        assert client.get("/api/health/details").json()["status"] == "ok"
+        assert client.post("/api/settings", json={"carve_http": True, "max_carve_bytes": 1048576, "redact_pii": True}).json()["redact_pii"] is True
+        assert client.post("/api/settings", json={"carve_http": True, "max_carve_bytes": 1048576, "redact_pii": False}).status_code == 200
+
+
+def test_live_capture_command_builders(tmp_path):
+    from backend.api.live import LiveCaptureIn, _build_capture_command
+
+    req = LiveCaptureIn(interface="eth0", duration_sec=5, bpf_filter="tcp port 443", snaplen=128)
+    dest = tmp_path / "out.pcap"
+    tcpdump_cmd = _build_capture_command("/usr/sbin/tcpdump", "tcpdump", req, dest, 5)
+    assert tcpdump_cmd == ["/usr/sbin/tcpdump", "-i", "eth0", "-G", "5", "-W", "1", "-w", str(dest), "-s", "128", "tcp", "port", "443"]
+
+    dumpcap_cmd = _build_capture_command("dumpcap", "dumpcap", req, dest, 5)
+    assert dumpcap_cmd == ["dumpcap", "-i", "eth0", "-a", "duration:5", "-w", str(dest), "-f", "tcp port 443", "-s", "128"]
+
+
+def test_remote_sensor_upload_and_script(sample_pcap, tmp_path):
+    from sensor.packetscope_sensor import build_capture_command, compress_file
+
+    cmd = build_capture_command("/usr/sbin/tcpdump", "tcpdump", "eth0", 30, tmp_path / "c.pcap", "not port 8000", 256)
+    assert cmd[:6] == ["/usr/sbin/tcpdump", "-i", "eth0", "-G", "30", "-W"]
+    assert "not" in cmd and "8000" in cmd
+
+    # Compress sample pcap and upload with sensor_name
+    copy_pcap = tmp_path / "sensor_chunk.pcap"
+    copy_pcap.write_bytes(sample_pcap.read_bytes())
+    gz_path = compress_file(copy_pcap)
+    assert gz_path.exists() and gz_path.suffix == ".gz"
+
+    with TestClient(app) as client:
+        with open(gz_path, "rb") as f:
+            r = client.post("/api/captures?sensor_name=sensor-dmz-01", files={"file": (gz_path.name, f, "application/octet-stream")})
+        assert r.status_code == 201
+        data = r.json()
+        assert data["sensor_name"] == "sensor-dmz-01"
+        assert data["packet_count"] == 7
+
+
+def test_network_map_and_node_persistence(tmp_path):
+    import struct
+    import dpkt
+    from tests.conftest import _ipv4_tcp, write_pcap
+
+    mb_write = struct.pack("!HHHBBHH", 1, 0, 6, 1, 6, 0x0001, 0x00FF)
+    pkts = [
+        (1700000300.0, _ipv4_tcp("10.0.10.5", "10.0.50.20", 51000, 502, dpkt.tcp.TH_PUSH | dpkt.tcp.TH_ACK, 1, 1, mb_write)),
+        (1700000301.0, _ipv4_tcp("10.0.10.5", "93.184.216.34", 51001, 443, dpkt.tcp.TH_SYN, 1, 0)),
+    ]
+    pcap_path = write_pcap(tmp_path / "map_test.pcap", pkts)
+
+    with TestClient(app) as client:
+        with open(pcap_path, "rb") as f:
+            cap = client.post("/api/captures?sensor_name=ot-sensor", files={"file": ("map_test.pcap", f, "application/octet-stream")}).json()
+
+        nmap = client.get(f"/api/map?capture_id={cap['id']}").json()
+        assert len(nmap["zones"]) == 3  # 10.0.10.0/24, 10.0.50.0/24, External / Internet
+        nodes_by_ip = {n["ip"]: n for n in nmap["nodes"]}
+        assert nodes_by_ip["10.0.50.20"]["role"] == "ics_plc"
+        assert nodes_by_ip["10.0.50.20"]["risk"] == "alert"
+        assert nodes_by_ip["93.184.216.34"]["role"] == "external"
+        assert "ot-sensor" in nodes_by_ip["10.0.10.5"]["sensors"]
+        assert len(nmap["edges"]) == 2
+
+        # Save custom label + pinned coords
+        saved = client.post("/api/map/node", json={"ip": "10.0.50.20", "custom_label": "PLC-Line-1", "x": 120.5, "y": 240.0, "pinned": True}).json()
+        assert saved["custom_label"] == "PLC-Line-1"
+        nmap2 = client.get(f"/api/map?capture_id={cap['id']}").json()
+        plc = [n for n in nmap2["nodes"] if n["ip"] == "10.0.50.20"][0]
+        assert plc["label"] == "PLC-Line-1"
+        assert plc["pinned"] is True
+
+        # Save custom subnet/zone label & position
+        z_res = client.post("/api/map/zone", json={"zone_id": "10.0.50.0/24", "custom_label": "OT Plant Floor", "x": 50.0, "y": 60.0, "pinned": True})
+        assert z_res.status_code == 200 and z_res.json()["custom_label"] == "OT Plant Floor" and z_res.json()["pinned"] is True
+        nmap3 = client.get(f"/api/map?capture_id={cap['id']}").json()
+        ot_zone = [z for z in nmap3["zones"] if z["id"] == "10.0.50.0/24"][0]
+        assert ot_zone["label"] == "OT Plant Floor (10.0.50.0/24)"
+        assert ot_zone["x"] == 50.0 and ot_zone["y"] == 60.0
+
+        # Map exports (JSON, GraphML, Mermaid)
+        assert client.get(f"/api/map/export?format=json&capture_id={cap['id']}").status_code == 200
+        gml = client.get(f"/api/map/export?format=graphml&capture_id={cap['id']}")
+        assert gml.status_code == 200 and "<graphml" in gml.text
+        mmd = client.get(f"/api/map/export?format=mermaid&capture_id={cap['id']}")
+        assert mmd.status_code == 200 and "flowchart LR" in mmd.text
+
+        assert client.delete("/api/map/layout").status_code == 204
+
+
+def test_diff_cases_hunts_and_sensor_auth(sample_pcap, tmp_path):
+    import dpkt
+    from backend import config as app_config
+    from tests.conftest import _ipv4_tcp, write_pcap
+
+    # Second capture with a new external IP and port 4444
+    pkts2 = [
+        (1700000400.0, _ipv4_tcp("10.0.0.10", "1.1.1.1", 55000, 4444, dpkt.tcp.TH_SYN, 1, 0)),
+    ]
+    p2 = write_pcap(tmp_path / "incident.pcap", pkts2)
+
+    with TestClient(app) as client:
+        with open(sample_pcap, "rb") as f:
+            c1 = client.post("/api/captures", files={"file": ("base.pcap", f, "application/octet-stream")}).json()
+        with open(p2, "rb") as f:
+            c2 = client.post("/api/captures", files={"file": ("inc.pcap", f, "application/octet-stream")}).json()
+
+        # Baseline Diff
+        diff = client.get(f"/api/captures/diff?baseline_id={c1['id']}&target_id={c2['id']}").json()
+        assert "1.1.1.1" in diff["new_external_ips"]
+        assert 4444 in diff["new_dst_ports"]
+
+        # Cases + MITRE mapping + Report
+        case = client.post("/api/cases", json={"title": "MSF Hunt", "severity": "high"}).json()
+        sess = client.get(f"/api/sessions?capture_id={c2['id']}").json()["items"][0]
+        added = client.post(f"/api/cases/{case['id']}/items", json={"item_type": "session", "item_id": sess["id"], "note": "C2 port"}).json()
+        assert "T1219" in added["mitre_technique"]
+
+        rep = client.get(f"/api/cases/{case['id']}/report")
+        assert rep.status_code == 200
+        assert "# PacketScope Incident Report: MSF Hunt" in rep.text
+        assert "T1219" in rep.text
+
+        # Saved Hunts
+        h = client.post("/api/hunts", json={"name": "Find MSF", "target": "packets", "query": "tcp.port == 4444"}).json()
+        assert len(client.get("/api/hunts?target=packets").json()) >= 1
+        assert client.delete(f"/api/hunts/{h['id']}").status_code == 204
+
+        # Sensor API Key enforcement
+        prev_key = app_config.SENSOR_API_KEY
+        app_config.SENSOR_API_KEY = "secret-sensor-token"
+        try:
+            with open(sample_pcap, "rb") as f:
+                r_unauth = client.post("/api/captures?sensor_name=s1", files={"file": ("s.pcap", f, "application/octet-stream")})
+            assert r_unauth.status_code == 401
+            with open(sample_pcap, "rb") as f:
+                r_ok = client.post("/api/captures?sensor_name=s1", headers={"X-Sensor-Key": "secret-sensor-token"}, files={"file": ("s.pcap", f, "application/octet-stream")})
+            assert r_ok.status_code == 201
+        finally:
+            app_config.SENSOR_API_KEY = prev_key
+
+
+def test_sensor_deploy_and_heartbeat():
+    with TestClient(app) as client:
+        sc = client.get("/api/live/sensor/script")
+        assert sc.status_code == 200 and "PacketScope Remote Sensor Agent" in sc.text
+
+        sh = client.get("/api/live/sensor/installer?os=linux&server_url=http://10.0.0.5:8000&sensor_name=dmz-1&interface=eth0&interval=15")
+        assert sh.status_code == 200 and "systemd" in sh.text and "dmz-1" in sh.text
+
+        ps1 = client.get("/api/live/sensor/installer?os=windows&server_url=http://10.0.0.5:8000&sensor_name=win-1&interface=Ethernet")
+        assert ps1.status_code == 200 and "Register-ScheduledTask" in ps1.text and "win-1" in ps1.text
+
+        hb = client.post("/api/live/sensor/heartbeat", json={"sensor_name": "dmz-1", "hostname": "dmz-host", "os_name": "Linux", "interface": "eth0", "tool": "tcpdump", "spool_pending": 0})
+        assert hb.status_code == 200
+        sensors = client.get("/api/live/sensors").json()
+        assert any(s["sensor_name"] == "dmz-1" and s["online"] is True for s in sensors)
+
+
+def test_case_automation_playbooks_promote_and_enriched_report(tmp_path):
+    import struct
+    import dpkt
+    from tests.conftest import _ipv4_tcp, write_pcap
+
+    mb_write = struct.pack("!HHHBBHH", 1, 0, 6, 1, 6, 0x0001, 0x00FF)
+    pkts = [
+        (1700000500.0, _ipv4_tcp("10.0.0.10", "10.0.50.20", 51000, 502, dpkt.tcp.TH_PUSH | dpkt.tcp.TH_ACK, 1, 1, mb_write)),
+        (1700000501.0, _ipv4_tcp("10.0.0.10", "1.1.1.1", 51001, 4444, dpkt.tcp.TH_SYN, 1, 0)),
+    ]
+    p = write_pcap(tmp_path / "auto_case.pcap", pkts)
+
+    with TestClient(app) as client:
+        # Create a custom CaseRule playbook for ics-write
+        r_rule = client.post("/api/cases/rules", json={
+            "name": "PLC Write Rule",
+            "match_tag": "ics-write",
+            "severity": "critical",
+            "case_title_template": "PLC Write on {dst_ip}",
+        })
+        assert r_rule.status_code == 201
+
+        # Enable auto_case_on_ingest and upload
+        client.post("/api/settings", json={"carve_http": True, "max_carve_bytes": 1048576, "redact_pii": False, "auto_case_on_ingest": True})
+        with open(p, "rb") as f:
+            cap = client.post("/api/captures", files={"file": ("auto_case.pcap", f, "application/octet-stream")}).json()
+
+        cases = client.get("/api/cases").json()
+        titles = [c["title"] for c in cases]
+        assert "PLC Write on 10.0.50.20" in titles
+        assert f"Auto-Triage: auto_case.pcap (#{cap['id']})" in titles
+
+        # Enriched Markdown report includes Network Topology Mermaid block
+        plc_case = [c for c in cases if c["title"] == "PLC Write on 10.0.50.20"][0]
+        rep = client.get(f"/api/cases/{plc_case['id']}/report")
+        assert rep.status_code == 200
+        assert "## Network Topology" in rep.text
+        assert "```mermaid" in rep.text
+
+        # Promote Hunt to Case
+        prom = client.post("/api/cases/promote-hunt", json={
+            "title": "Promoted MSF Hunt",
+            "target": "packets",
+            "query": "tcp.port == 4444",
+            "capture_id": cap["id"],
+        })
+        assert prom.status_code == 201 and prom.json()["items_added"] == 1
+
+        # Cleanup setting & rule
+        client.post("/api/settings", json={"carve_http": True, "max_carve_bytes": 1048576, "redact_pii": False, "auto_case_on_ingest": False})
+        assert client.delete(f"/api/cases/rules/{r_rule.json()['id']}").status_code == 204
+
+
+def test_starter_pack_capture_artifacts_tls_cert_and_auth_rbac(sample_pcap, tmp_path):
+    from datetime import datetime, timedelta, timezone
+    import struct
+    import dpkt
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+    from backend import config as app_config
+    from tests.conftest import _ipv4_tcp, write_pcap
+
+    # Generate a self-signed + expired X.509 certificate inside a TLS Certificate handshake packet
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "bad.selfsigned")])
+    now = datetime.now(timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=10))
+        .not_valid_after(now - timedelta(days=1))
+        .sign(key, hashes.SHA256())
+    )
+    der = cert.public_bytes(serialization.Encoding.DER)
+    cert_entry = len(der).to_bytes(3, "big") + der
+    cert_list = len(cert_entry).to_bytes(3, "big") + cert_entry
+    hs = b"\x0b" + len(cert_list).to_bytes(3, "big") + cert_list
+    tls_rec = struct.pack("!BHH", 22, 0x0303, len(hs)) + hs
+    cert_pkt = _ipv4_tcp("93.184.216.34", "10.0.0.10", 443, 55000, dpkt.tcp.TH_PUSH | dpkt.tcp.TH_ACK, 1, 1, tls_rec)
+    cert_pcap = write_pcap(tmp_path / "cert.pcap", [(1700000600.0, cert_pkt)])
+
+    with TestClient(app) as client:
+        # Starter pack
+        sp = client.post("/api/intel/starter-pack").json()
+        assert sp["rules_added"] >= 1 and sp["playbooks_added"] >= 1
+
+        # Upload sample_pcap & check global capture artifacts
+        with open(sample_pcap, "rb") as f:
+            cap = client.post("/api/captures", files={"file": ("arts.pcap", f, "application/octet-stream")}).json()
+        arts = client.get(f"/api/captures/{cap['id']}/artifacts").json()
+        assert arts["count"] == 1
+        assert arts["items"][0]["size"] == 5
+
+        # Upload TLS cert capture & verify self-signed-cert + expired-cert tags
+        with open(cert_pcap, "rb") as f:
+            c_cert = client.post("/api/captures", files={"file": ("cert.pcap", f, "application/octet-stream")}).json()
+        cert_sess = client.get(f"/api/sessions?capture_id={c_cert['id']}").json()["items"][0]
+        assert "self-signed-cert" in cert_sess["metadata_json"]["tags"]
+        assert "expired-cert" in cert_sess["metadata_json"]["tags"]
+
+        # Auth + RBAC + Audit Log
+        assert client.post("/api/auth/setup", json={"username": "admin1", "password": "pw"}).status_code == 201
+        prev_auth = app_config.AUTH_ENABLED
+        app_config.AUTH_ENABLED = True
+        try:
+            assert client.get("/api/auth/users").status_code == 401
+            tok = client.post("/api/auth/login", json={"username": "admin1", "password": "pw"}).json()["token"]
+            assert client.get("/api/auth/users", headers={"Authorization": f"Bearer {tok}"}).status_code == 200
+            audit = client.get("/api/auth/audit", headers={"Authorization": f"Bearer {tok}"}).json()
+            assert any(a["action"] == "login" for a in audit)
+        finally:
+            app_config.AUTH_ENABLED = prev_auth
+
+
+def test_forensics_integrity_magic_creds_strings_and_timeline(tmp_path):
+    import base64
+    import dpkt
+    from tests.conftest import _ipv4_tcp, write_pcap
+
+    b64_auth = base64.b64encode(b"admin:SuperSecret123").decode("ascii")
+    http_req = f"GET /download.txt HTTP/1.1\r\nHost: files.evil\r\nAuthorization: Basic {b64_auth}\r\n\r\n".encode("ascii")
+    # Disguised PE executable (MZ magic) served with Content-Type: text/plain
+    pe_body = b"MZ\x90\x00" + b"http://c2.evil/payload " + b"\x00" * 30
+    http_resp = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {len(pe_body)}\r\n\r\n".encode("ascii") + pe_body
+
+    pkts = [
+        (1700000700.0, _ipv4_tcp("10.0.0.10", "1.1.1.1", 52000, 80, dpkt.tcp.TH_PUSH | dpkt.tcp.TH_ACK, 1, 1, http_req)),
+        (1700000701.0, _ipv4_tcp("1.1.1.1", "10.0.0.10", 80, 52000, dpkt.tcp.TH_PUSH | dpkt.tcp.TH_ACK, 1, 1 + len(http_req), http_resp)),
+    ]
+    p = write_pcap(tmp_path / "forensics.pcap", pkts)
+
+    with TestClient(app) as client:
+        with open(p, "rb") as f:
+            cap = client.post("/api/captures", files={"file": ("forensics.pcap", f, "application/octet-stream")}).json()
+        assert len(cap["file_sha256"]) == 64
+
+        # Chain of custody verify
+        ver = client.get(f"/api/captures/{cap['id']}/verify").json()
+        assert ver["verified"] is True
+
+        sess = client.get(f"/api/sessions?capture_id={cap['id']}").json()["items"][0]
+        assert "cleartext-creds" in sess["metadata_json"]["tags"]
+
+        # Magic-byte mismatch + entropy on carved artifact
+        arts = client.get(f"/api/sessions/{sess['id']}/artifacts").json()
+        assert arts["count"] == 1
+        assert arts["items"][0]["magic_type"] == "PE/EXE"
+        assert arts["items"][0]["magic_mismatch"] is True
+        assert arts["items"][0]["entropy"] > 0
+
+        # Strings & Credentials endpoints
+        strs = client.get(f"/api/sessions/{sess['id']}/strings").json()
+        assert "http://c2.evil/payload" in strs["urls"]
+
+        creds = client.get(f"/api/sessions/{sess['id']}/credentials").json()
+        assert creds["count"] == 1
+        assert "admin:SuperSecret123" in creds["findings"][0]["value"]
+
+        # Case Forensic Timeline + Chain of Custody in report
+        case = client.post("/api/cases", json={"title": "Forensic Case", "severity": "high"}).json()
+        client.post(f"/api/cases/{case['id']}/items", json={"item_type": "session", "item_id": sess["id"]})
+        tl = client.get(f"/api/cases/{case['id']}/timeline").json()
+        assert tl["count"] == 1
+        rep = client.get(f"/api/cases/{case['id']}/report").text
+        assert "## Chain of Custody" in rep
+        assert "## Forensic Timeline" in rep
+        assert cap["file_sha256"] in rep
