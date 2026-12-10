@@ -1,4 +1,7 @@
+import csv
 from datetime import datetime
+import io
+import json
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import or_
@@ -129,6 +132,50 @@ def export_packets_pcap(
         media_type="application/vnd.tcpdump.pcap",
         headers={"Content-Disposition": 'attachment; filename="filtered_export.pcap"'},
     )
+
+
+@router.get("/export/csv")
+def export_packets_csv(
+    capture_id: Optional[int] = None,
+    src_ip: Optional[str] = None,
+    dst_ip: Optional[str] = None,
+    ip: Optional[str] = None,
+    protocol: Optional[str] = None,
+    flow_id: Optional[str] = None,
+    filter: Optional[str] = Query(default=None),
+    start_time: Optional[datetime] = None,
+    end_time: Optional[datetime] = None,
+    limit: int = Query(default=10000, ge=1, le=50000),
+    db: DbSession = Depends(get_db),
+):
+    query = _build_packet_query(db, capture_id, src_ip, dst_ip, ip, protocol, flow_id, filter, start_time, end_time)
+    packets = query.order_by(Packet.capture_id.asc(), Packet.capture_index.asc()).limit(limit).all()
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["id", "capture_id", "capture_index", "timestamp", "src_ip", "src_port", "dst_ip", "dst_port", "protocol", "packet_length", "tcp_flags", "flow_id", "info"])
+    for p in packets:
+        writer.writerow([p.id, p.capture_id, p.capture_index, p.timestamp.isoformat(), p.src_ip or "", p.src_port or "", p.dst_ip or "", p.dst_port or "", p.protocol, p.packet_length, p.tcp_flags or "", p.flow_id, p.info or ""])
+    return Response(content=buf.getvalue(), media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="packets_export.csv"'})
+
+
+@router.get("/export/jsonl")
+def export_packets_jsonl(
+    capture_id: Optional[int] = None,
+    src_ip: Optional[str] = None,
+    dst_ip: Optional[str] = None,
+    ip: Optional[str] = None,
+    protocol: Optional[str] = None,
+    flow_id: Optional[str] = None,
+    filter: Optional[str] = Query(default=None),
+    start_time: Optional[datetime] = None,
+    end_time: Optional[datetime] = None,
+    limit: int = Query(default=10000, ge=1, le=50000),
+    db: DbSession = Depends(get_db),
+):
+    query = _build_packet_query(db, capture_id, src_ip, dst_ip, ip, protocol, flow_id, filter, start_time, end_time)
+    packets = query.order_by(Packet.capture_id.asc(), Packet.capture_index.asc()).limit(limit).all()
+    lines = [json.dumps(PacketOut.model_validate(p).model_dump(mode="json")) for p in packets]
+    return Response(content="\n".join(lines), media_type="application/x-ndjson", headers={"Content-Disposition": 'attachment; filename="packets_export.jsonl"'})
 
 
 @router.get("/{packet_id}", response_model=PacketDetailOut)
