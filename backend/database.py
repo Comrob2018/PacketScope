@@ -3,13 +3,13 @@ import re
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import sessionmaker, declarative_base
 
-from backend.config import DATABASE_URL
+from backend.config import DATABASE_URL, IS_SQLITE
 
-engine = create_engine(
-    DATABASE_URL,
-    connect_args={"check_same_thread": False},
-    future=True,
-)
+_engine_kwargs: dict = {"future": True}
+if IS_SQLITE:
+    _engine_kwargs["connect_args"] = {"check_same_thread": False}
+
+engine = create_engine(DATABASE_URL, **_engine_kwargs)
 
 
 def _cidr_match(ip_str: str | None, cidr_str: str | None) -> int:
@@ -30,14 +30,15 @@ def _regexp_match(pattern: str | None, value: str | None) -> int:
         return 0
 
 
-@event.listens_for(engine, "connect")
-def _set_sqlite_pragma(dbapi_connection, connection_record):
-    cursor = dbapi_connection.cursor()
-    cursor.execute("PRAGMA journal_mode=WAL;")
-    cursor.execute("PRAGMA foreign_keys=ON;")
-    cursor.close()
-    dbapi_connection.create_function("cidr_match", 2, _cidr_match)
-    dbapi_connection.create_function("regexp", 2, _regexp_match)
+if IS_SQLITE:
+    @event.listens_for(engine, "connect")
+    def _set_sqlite_pragma(dbapi_connection, connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA journal_mode=WAL;")
+        cursor.execute("PRAGMA foreign_keys=ON;")
+        cursor.close()
+        dbapi_connection.create_function("cidr_match", 2, _cidr_match)
+        dbapi_connection.create_function("regexp", 2, _regexp_match)
 
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, future=True)
@@ -58,9 +59,18 @@ def _migrate_sqlite_columns():
             ("processed_packets", "INTEGER NOT NULL DEFAULT 0"),
             ("progress_pct", "FLOAT NOT NULL DEFAULT 0.0"),
             ("linktype", "INTEGER NOT NULL DEFAULT 1"),
+            ("legal_hold", "BOOLEAN NOT NULL DEFAULT 0"),
+            ("keylog_path", "VARCHAR(1024)"),
+            ("sensor_name", "VARCHAR(128)"),
+            ("file_sha256", "VARCHAR(64)"),
         ],
         "packets": [
             ("linktype", "INTEGER NOT NULL DEFAULT 1"),
+        ],
+        "map_zone_meta": [
+            ("x", "FLOAT"),
+            ("y", "FLOAT"),
+            ("pinned", "BOOLEAN NOT NULL DEFAULT 0"),
         ],
     }
     with engine.begin() as conn:
@@ -77,4 +87,5 @@ def _migrate_sqlite_columns():
 def init_db():
     from backend import models  # noqa: F401
     Base.metadata.create_all(bind=engine)
-    _migrate_sqlite_columns()
+    if IS_SQLITE:
+        _migrate_sqlite_columns()
