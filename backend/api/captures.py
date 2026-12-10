@@ -1,5 +1,6 @@
 from collections import Counter
 from datetime import datetime, timedelta, timezone
+import hashlib
 import hmac
 from pathlib import Path
 import shutil
@@ -10,6 +11,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session as DbSession
 
 from backend import config as app_config
+from backend.api.auth import log_audit
 from backend.config import CAPTURES_DIR, DATA_DIR
 from backend.database import SessionLocal, get_db
 from backend.ingest.reader import detect_format
@@ -49,6 +51,12 @@ async def upload_capture(
         shutil.copyfileobj(file.file, out)
 
     file_size = dest_path.stat().st_size
+    h = hashlib.sha256()
+    with open(dest_path, "rb") as rf:
+        while chunk := rf.read(65536):
+            h.update(chunk)
+    file_sha256 = h.hexdigest()
+
     try:
         fmt = detect_format(str(dest_path))
     except ValueError as exc:
@@ -60,6 +68,7 @@ async def upload_capture(
         file_path=str(dest_path),
         file_size=file_size,
         file_format=fmt,
+        file_sha256=file_sha256,
         sensor_name=sensor_name,
         status="pending",
     )
@@ -76,6 +85,7 @@ async def upload_capture(
         else:
             capture = ingest_capture(db, capture.id)
 
+    log_audit(db, sensor_name or "local-admin", "upload_capture", f"capture:{capture.id}", capture.filename)
     return capture
 
 
@@ -179,6 +189,7 @@ def delete_capture(capture_id: int, db: DbSession = Depends(get_db)):
     file_path.unlink(missing_ok=True)
     if keylog_path:
         keylog_path.unlink(missing_ok=True)
+    log_audit(db, "local-admin", "delete_capture", f"capture:{capture_id}")
     return None
 
 
@@ -356,4 +367,62 @@ def capture_stats(capture_id: int, db: DbSession = Depends(get_db)):
             for ip, c in ep_packets.most_common(15)
         ],
         "timeline": timeline,
+    }
+
+
+@router.get("/{capture_id}/artifacts")
+def list_capture_artifacts(capture_id: int, db: DbSession = Depends(get_db)):
+    from backend.api.sessions import _carve_http_artifacts
+
+    capture = db.query(Capture).filter(Capture.id == capture_id).first()
+    if not capture:
+        raise HTTPException(status_code=404, detail="Capture not found")
+
+    http_sessions = (
+        db.query(Session)
+        .filter(Session.capture_id == capture_id, Session.service == "HTTP")
+        .order_by(Session.first_seen.asc())
+        .all()
+    )
+    items = []
+    for s in http_sessions:
+        try:
+            for art in _carve_http_artifacts(db, s.id):
+                items.append(
+                    {
+                        "session_id": s.id,
+                        "flow_id": s.flow_id,
+                        "src_ip": s.src_ip,
+                        "dst_ip": s.dst_ip,
+                        **{k: v for k, v in art.items() if k != "raw_bytes"},
+                    }
+                )
+        except Exception:
+            continue
+
+    return {"capture_id": capture_id, "count": len(items), "items": items}
+
+
+@router.get("/{capture_id}/verify")
+def verify_capture_integrity(capture_id: int, db: DbSession = Depends(get_db)):
+    capture = db.query(Capture).filter(Capture.id == capture_id).first()
+    if not capture:
+        raise HTTPException(status_code=404, detail="Capture not found")
+    fp = Path(capture.file_path)
+    if not fp.exists():
+        raise HTTPException(status_code=404, detail="Capture file missing from disk")
+    h = hashlib.sha256()
+    with open(fp, "rb") as rf:
+        while chunk := rf.read(65536):
+            h.update(chunk)
+    current = h.hexdigest()
+    stored = capture.file_sha256
+    verified = bool(stored and hmac.compare_digest(stored, current))
+    log_audit(db, "local-admin", "verify_integrity", f"capture:{capture_id}", f"verified={verified}")
+    return {
+        "capture_id": capture_id,
+        "filename": capture.filename,
+        "stored_sha256": stored,
+        "current_sha256": current,
+        "verified": verified,
     }
