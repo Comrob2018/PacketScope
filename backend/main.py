@@ -36,7 +36,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="PacketScope",
+    title="WireChisel",
     description="Network packet analysis, session search, and threat-hunting platform",
     version="1.0.0",
     lifespan=lifespan,
