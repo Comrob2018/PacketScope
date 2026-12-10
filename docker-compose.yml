@@ -1,7 +1,7 @@
 services:
-  packetscope:
+  wirechisel:
     build: .
-    container_name: packetscope
+    container_name: wirechisel
     ports:
       - "8000:8000"
     volumes:
@@ -9,5 +9,5 @@ services:
     environment:
       - PCAP_VIEWER_DATA_DIR=/app/data
       - PCAP_VIEWER_DB_PATH=/app/data/pcap_viewer.db
-      - PACKETSCOPE_SENSOR_KEY=${PACKETSCOPE_SENSOR_KEY:-}
+      - WIRECHISEL_SENSOR_KEY=${WIRECHISEL_SENSOR_KEY:-}
     restart: unless-stopped
