@@ -101,3 +101,50 @@ def test_ics_ot_deep_dissectors():
     d_bac = decode_packet(_ipv4_udp("10.0.0.5", "10.0.0.51", 47808, 47808, bac_payload))
     assert d_bac["protocol"] == "BACNET"
     assert d_bac["metadata_json"]["bacnet_bvlc_func"] == "Original-Unicast-NPDU"
+
+
+def test_vlan_vxlan_community_id_and_extra_dissectors():
+    import socket
+    import struct
+    import dpkt
+    from backend.ingest.decoder import compute_community_id
+    from tests.conftest import _ipv4_tcp, _ipv4_udp
+
+    # Community ID v1 format
+    cid = compute_community_id("10.0.0.1", 50000, "93.184.216.34", 80, "TCP")
+    assert cid is not None and cid.startswith("1:")
+
+    # 802.1Q VLAN wrapping IPv4/TCP
+    inner_tcp = _ipv4_tcp("10.0.0.1", "10.0.0.2", 1234, 21, dpkt.tcp.TH_PUSH | dpkt.tcp.TH_ACK, 1, 1, b"USER alice\r\n")
+    vlan_pkt = inner_tcp[:12] + struct.pack("!HH", 0x8100, 100) + inner_tcp[12:]
+    d_vlan = decode_packet(vlan_pkt)
+    assert d_vlan["metadata_json"]["vlan_ids"] == [100]
+    assert d_vlan["protocol"] == "FTP"
+    assert d_vlan["metadata_json"]["ftp_command"] == "USER alice"
+
+    # VXLAN wrapping inner Ethernet/IPv4/UDP
+    inner_frame = _ipv4_udp("192.168.10.1", "192.168.10.2", 5000, 5001, b"hello-vxlan")
+    vxlan_hdr = struct.pack("!II", 0x08000000, 42 << 8)
+    outer_vxlan = _ipv4_udp("172.16.0.1", "172.16.0.2", 40000, 4789, vxlan_hdr + inner_frame)
+    d_vx = decode_packet(outer_vxlan)
+    assert d_vx["metadata_json"]["tunnel_type"] == "VXLAN"
+    assert d_vx["metadata_json"]["vxlan_vni"] == 42
+    assert d_vx["src_ip"] == "192.168.10.1"
+    assert d_vx["dst_ip"] == "192.168.10.2"
+
+    # QUIC Initial packet
+    quic_pkt = _ipv4_udp("10.0.0.1", "8.8.8.8", 55000, 443, b"\xc3\x00\x00\x00\x01\x04\xaa\xbb\xcc\xdd\x02\x11\x22")
+    d_q = decode_packet(quic_pkt)
+    assert d_q["protocol"] == "QUIC"
+    assert d_q["encryption_status"] == "Encrypted (Metadata Only)"
+
+    # OUI lookup + DHCP Option 12 hostname
+    from backend.ingest.oui import lookup_oui
+    assert lookup_oui("00:0e:8c:11:22:33") == "Siemens"
+    dhcp_body = bytearray(240)
+    dhcp_body[0] = 1
+    dhcp_body[236:240] = b"\x63\x82\x53\x63"
+    dhcp_opts = bytes([53, 1, 1, 12, 7]) + b"plc-001" + bytes([255])
+    d_dhcp = decode_packet(_ipv4_udp("0.0.0.0", "255.255.255.255", 68, 67, bytes(dhcp_body) + dhcp_opts))
+    assert d_dhcp["protocol"] == "DHCP"
+    assert d_dhcp["metadata_json"]["dhcp_hostname"] == "plc-001"
