@@ -72,6 +72,10 @@ def _migrate_sqlite_columns():
             ("y", "FLOAT"),
             ("pinned", "BOOLEAN NOT NULL DEFAULT 0"),
         ],
+        "case_rules": [
+            ("auto_legal_hold", "BOOLEAN NOT NULL DEFAULT 0"),
+            ("notify_webhook", "BOOLEAN NOT NULL DEFAULT 0"),
+        ],
     }
     with engine.begin() as conn:
         for table, cols in migrations.items():
