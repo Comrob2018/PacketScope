@@ -8,6 +8,9 @@ from backend.filters.parser import parse_display_filter
     "expr",
     [
         "tcp",
+        "!tcp",
+        "!dns",
+        "not http",
         "dns",
         "http",
         "tls",
