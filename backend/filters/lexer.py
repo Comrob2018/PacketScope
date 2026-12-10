@@ -139,4 +139,3 @@ def _is_float(s: str) -> bool:
         return False
     a, b = s.split(".")
     return a.isdigit() and b.isdigit()
-lexer
