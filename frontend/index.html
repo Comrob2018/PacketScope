@@ -12,7 +12,6 @@
     <div class="brand">
       <img src="/static/favicon.svg" alt="PacketScope" style="width:22px;height:22px;border-radius:5px;" />
       <span class="brand-title">PacketScope</span>
-      <span class="brand-sub">Wireshark + Arkime</span>
     </div>
 
     <div class="capture-picker">
@@ -24,17 +23,19 @@
     </div>
 
     <nav class="tabs" id="mainTabs">
-      <button class="tab-btn active" data-tab="packets">Packets</button>
-      <button class="tab-btn" data-tab="sessions">Sessions</button>
-      <button class="tab-btn" data-tab="spiview">SPIView</button>
-      <button class="tab-btn" data-tab="conversations">Conversations</button>
-      <button class="tab-btn" data-tab="intel">Intel / Rules</button>
-      <button class="tab-btn" data-tab="stats">Statistics</button>
-      <button class="tab-btn" data-tab="captures">Captures</button>
+      <button class="tab-btn active" data-tab="packets" title="Inspect individual packets, protocol layers, and hex bytes">Packets</button>
+      <button class="tab-btn" data-tab="sessions" title="Search network flows, timeline histogram, and reconstructed streams">Sessions</button>
+      <button class="tab-btn" data-tab="spiview" title="View stacked time-series trends and aggregated metadata counts">Metadata</button>
+      <button class="tab-btn" data-tab="conversations" title="Analyze host-to-host connections and force-directed graph">Connections</button>
+      <button class="tab-btn" data-tab="map" title="Explore subnet/VLAN topology, asset roles, and threat paths">Network Map</button>
+      <button class="tab-btn" data-tab="cases" title="Manage investigation cases, playbooks, and incident reports">Cases</button>
+      <button class="tab-btn" data-tab="intel" title="Manage IOC watchlists, signature rules, and STIX exports">Intel / Rules</button>
+      <button class="tab-btn" data-tab="stats" title="View capture KPIs, protocol breakdown, and top endpoints">Statistics</button>
+      <button class="tab-btn" data-tab="captures" title="Upload PCAPs, deploy remote sensors, run live captures, and diff baselines">Captures</button>
     </nav>
 
     <div class="upload-actions">
-      <label class="btn btn-primary" for="fileUploadInput">Upload PCAP</label>
+      <label class="btn btn-primary" for="fileUploadInput" title="Upload a .pcap, .pcapng, or .gz capture file">Upload PCAP</label>
       <input type="file" id="fileUploadInput" accept=".pcap,.pcapng,.cap" hidden />
     </div>
   </header>
@@ -61,12 +62,19 @@
         <option value="frame.len > 200"></option>
         <option value="frame.time_relative > 0.1"></option>
       </datalist>
-      <select id="filterHistorySelect" title="Recent Filters" style="max-width: 170px;">
+      <select id="filterHistorySelect" title="Recent Filters" style="max-width: 140px;">
         <option value="">History...</option>
       </select>
-      <button class="btn btn-accent" id="applyFilterBtn">Apply</button>
-      <button class="btn btn-ghost" id="clearFilterBtn">Clear</button>
-      <button class="btn btn-sm" id="exportPacketsBtn" title="Export matching packets as PCAP">Export PCAP</button>
+      <select id="savedPacketHuntsSelect" title="Saved Packet Hunts" style="max-width: 140px;">
+        <option value="">Saved Hunts...</option>
+      </select>
+      <button class="btn btn-sm" id="savePacketHuntBtn" title="Save current filter as a named hunt">Save Hunt</button>
+      <button class="btn btn-sm" id="promotePacketHuntBtn" title="Create a Case from matching packets">Promote to Case</button>
+      <button class="btn btn-accent" id="applyFilterBtn" title="Apply display filter">Apply</button>
+      <button class="btn btn-ghost" id="clearFilterBtn" title="Clear display filter and time window">Clear</button>
+      <button class="btn btn-sm" id="exportPacketsBtn" title="Export matching packets as PCAP">PCAP</button>
+      <button class="btn btn-sm" id="exportPacketsCsvBtn" title="Export matching packets as CSV">CSV</button>
+      <button class="btn btn-sm" id="exportPacketsJsonlBtn" title="Export matching packets as JSONL">JSONL</button>
     </div>
     <div class="quick-filters">
       <span class="muted">Quick:</span>
@@ -153,7 +161,12 @@
           <option value="packet_count">Sort: Packet Count</option>
           <option value="duration">Sort: Duration</option>
         </select>
-        <button class="btn btn-accent" id="sessionSearchBtn">Search</button>
+        <button class="btn btn-accent" id="sessionSearchBtn" title="Search sessions by IP, service, tag, DNS, HTTP, or JA3">Search</button>
+        <select id="savedSessionHuntsSelect" title="Saved Session Hunts" style="max-width: 140px;">
+          <option value="">Saved Hunts...</option>
+        </select>
+        <button class="btn btn-sm" id="saveSessionHuntBtn" title="Save current session search as a named hunt">Save Hunt</button>
+        <button class="btn btn-sm" id="promoteSessionHuntBtn" title="Create a Case from matching sessions">Promote to Case</button>
       </div>
 
       <!-- Arkime Time-Range Bar -->
@@ -178,8 +191,8 @@
           <span id="tlIntervalLabel" class="arkime-readonly">Auto</span>
         </div>
         <span id="tlDurationLabel" class="arkime-duration">00:00:00</span>
-        <button class="btn btn-sm btn-accent" id="tlApplyTimeBtn">Apply</button>
-        <button class="btn btn-sm" id="tlResetZoomBtn">Reset</button>
+        <button class="btn btn-sm btn-accent" id="tlApplyTimeBtn" title="Filter sessions to Start and End timestamps">Apply</button>
+        <button class="btn btn-sm" id="tlResetZoomBtn" title="Reset timeline zoom to full capture range">Reset</button>
       </div>
 
       <!-- Arkime Timeline Histogram -->
@@ -190,13 +203,13 @@
             <button class="tl-pill" id="tlZoomInBtn" title="Zoom In">+</button>
           </div>
           <div class="arkime-btn-group" id="tlMetricGroup">
-            <button class="tl-pill active" data-metric="sessions">Sessions</button>
-            <button class="tl-pill" data-metric="packets">Packets</button>
-            <button class="tl-pill" data-metric="bytes">Bytes</button>
+            <button class="tl-pill active" data-metric="sessions" title="Plot session counts per time bucket">Sessions</button>
+            <button class="tl-pill" data-metric="packets" title="Plot packet counts per time bucket">Packets</button>
+            <button class="tl-pill" data-metric="bytes" title="Plot byte volume per time bucket">Bytes</button>
           </div>
           <div class="arkime-btn-group" id="tlStyleGroup">
-            <button class="tl-pill active" data-style="bars">Bars</button>
-            <button class="tl-pill" data-style="lines">Lines</button>
+            <button class="tl-pill active" data-style="bars" title="Render timeline as a bar histogram">Bars</button>
+            <button class="tl-pill" data-style="lines" title="Render timeline as a line chart">Lines</button>
           </div>
           <span id="tlHoverInfo" class="muted" style="margin-left:auto; font-family:var(--mono); font-size:11px;">Drag across chart to zoom into a time range</span>
         </div>
@@ -216,6 +229,10 @@
         <span id="sessPageLabel" class="muted">Page 1</span>
         <button class="btn btn-sm" id="sessNextBtn">Next &raquo;</button>
         <span id="sessionCountLabel" class="muted" style="margin-left:8px;">Showing 0 entries</span>
+        <div style="margin-left:auto; display:flex; gap:6px;">
+          <button class="btn btn-sm" id="exportSessionsCsvBtn" title="Download matching sessions as CSV">Export CSV</button>
+          <button class="btn btn-sm" id="exportSessionsJsonlBtn" title="Download matching sessions as JSONL">Export JSONL</button>
+        </div>
       </div>
 
       <div class="split-sessions">
@@ -247,8 +264,8 @@
           <div class="pane-header">
             <span>Session Inspector &amp; Stream</span>
             <div style="display:flex; gap:6px;">
-              <button class="btn btn-sm" id="exportSessionPcapBtn" disabled>Export PCAP</button>
-              <button class="btn btn-sm btn-accent" id="filterByFlowBtn" disabled>View Flow Packets</button>
+              <button class="btn btn-sm" id="exportSessionPcapBtn" title="Download this session's packets as a PCAP file" disabled>Export PCAP</button>
+              <button class="btn btn-sm btn-accent" id="filterByFlowBtn" title="Jump to Packets tab filtered to this flow" disabled>View Flow Packets</button>
             </div>
           </div>
           <div id="sessionInspectorBody" class="session-inspector-body">
@@ -258,40 +275,41 @@
       </div>
     </section>
 
-    <!-- SPIVIEW + SPIGRAPH TAB -->
+    <!-- METADATA TAB -->
     <section id="tab-spiview" class="tab-panel">
       <div class="sessions-toolbar">
-        <input type="text" id="spiSearchInput" placeholder="Filter SPIView sessions (IP, service, tag, SNI, host)..." />
+        <input type="text" id="spiSearchInput" placeholder="Filter metadata sessions (IP, service, tag, SNI, host)..." />
         <select id="spiGraphFieldSelect">
-          <option value="service">SPIGraph: Service</option>
-          <option value="protocol">SPIGraph: Protocol</option>
-          <option value="tags">SPIGraph: Tags</option>
-          <option value="dst_port">SPIGraph: Dst Port</option>
-          <option value="src_ip">SPIGraph: Src IP</option>
-          <option value="dst_ip">SPIGraph: Dst IP</option>
+          <option value="service">Trend: Service</option>
+          <option value="protocol">Trend: Protocol</option>
+          <option value="tags">Trend: Tags</option>
+          <option value="dst_port">Trend: Dst Port</option>
+          <option value="src_ip">Trend: Src IP</option>
+          <option value="dst_ip">Trend: Dst IP</option>
         </select>
         <button class="btn btn-accent" id="spiRefreshBtn">Refresh</button>
         <span id="spiSessionCount" class="muted">0 sessions</span>
       </div>
       <div class="pane" style="padding:8px 10px; flex-shrink:0;">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-          <strong style="font-size:12px;">SPIGraph (Stacked Time-Series)</strong>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px; gap:8px; flex-wrap:wrap;">
+          <strong style="font-size:12px;">Metadata Trends (Sessions over Time)</strong>
+          <span id="spiGraphHover" class="muted" style="font-family:var(--mono); font-size:11px;">Hover bars for time &amp; breakdown</span>
           <div id="spiGraphLegend" style="display:flex; gap:10px; font-size:11px; font-family:var(--mono);"></div>
         </div>
-        <canvas id="spiGraphCanvas" height="115" style="width:100%; height:115px; display:block;"></canvas>
+        <canvas id="spiGraphCanvas" height="135" style="width:100%; height:135px; display:block;"></canvas>
       </div>
       <div class="spiview-grid" id="spiViewGrid">
-        <div class="empty-state">Select a capture or open SPIView to inspect aggregated field values.</div>
+        <div class="empty-state">Select a capture or open Metadata to inspect aggregated field values.</div>
       </div>
     </section>
 
-    <!-- CONVERSATIONS TAB -->
+    <!-- CONNECTIONS TAB -->
     <section id="tab-conversations" class="tab-panel">
       <div class="sessions-toolbar">
         <input
           type="text"
           id="convSearchInput"
-          placeholder="Filter conversations by IP address, protocol, or service..."
+          placeholder="Filter connections by IP address, protocol, or service..."
         />
         <select id="convSortSelect">
           <option value="byte_count">Sort: Total Bytes</option>
@@ -299,21 +317,28 @@
           <option value="session_count">Sort: Session Count</option>
           <option value="duration">Sort: Duration</option>
         </select>
-        <button class="btn btn-accent" id="convSearchBtn">Search</button>
-        <button class="btn btn-sm" id="toggleConvGraphBtn">Toggle Graph</button>
-        <span id="convCountLabel" class="muted">0 conversations</span>
+        <button class="btn btn-accent" id="convSearchBtn" title="Filter connections by IP, protocol, or service">Search</button>
+        <button class="btn btn-sm" id="toggleConvGraphBtn" title="Show or hide the force-directed connections graph">Toggle Graph</button>
+        <span id="convCountLabel" class="muted">0 connections</span>
       </div>
 
       <div class="conv-layout" id="convLayout">
         <div class="pane conv-graph-pane" id="convGraphPane">
           <div class="pane-header">
-            <span>Connections Graph (Drag nodes or click to filter)</span>
-            <span id="convGraphStatus" class="muted"></span>
+            <span>Connections Graph (Scroll/buttons to zoom, drag background to pan, click node to filter)</span>
+            <div style="display:flex; align-items:center; gap:6px;">
+              <button class="btn btn-sm" id="convZoomOutBtn" title="Zoom Out">&minus;</button>
+              <button class="btn btn-sm" id="convZoomInBtn" title="Zoom In">+</button>
+              <button class="btn btn-sm" id="convZoomResetBtn" title="Reset View">Reset</button>
+              <span id="convGraphStatus" class="muted"></span>
+            </div>
           </div>
-          <canvas id="connectionsGraphCanvas" height="240"></canvas>
+          <canvas id="connectionsGraphCanvas"></canvas>
         </div>
 
-        <div class="pane" style="flex:1; min-height:0;">
+        <div class="v-splitter" id="convSplitter" title="Drag to resize graph and table panels"></div>
+
+        <div class="pane" id="convTablePane" style="flex:1; min-height:120px;">
           <div class="table-scroll">
             <table class="data-table" id="convTable">
               <thead>
@@ -338,10 +363,121 @@
       </div>
     </section>
 
+    <!-- NETWORK MAP TAB (CyberSpatial-style) -->
+    <section id="tab-map" class="tab-panel">
+      <div class="sessions-toolbar">
+        <input type="text" id="mapSearchInput" placeholder="Filter map by IP, service, or tag..." />
+        <select id="mapServiceSelect">
+          <option value="">All Services</option>
+          <option value="HTTP">HTTP</option>
+          <option value="TLS">TLS</option>
+          <option value="DNS">DNS</option>
+          <option value="SSH">SSH</option>
+          <option value="MODBUS">MODBUS</option>
+          <option value="S7COMM">S7COMM</option>
+          <option value="DNP3">DNP3</option>
+          <option value="BACNET">BACNET</option>
+          <option value="METASPLOIT">METASPLOIT</option>
+        </select>
+        <label style="display:inline-flex; align-items:center; gap:4px; font-size:12px;"><input type="checkbox" id="mapThreatsOnly" /> Threats Only</label>
+        <label style="display:inline-flex; align-items:center; gap:4px; font-size:12px;"><input type="checkbox" id="mapShowZones" checked /> Subnet Zones</label>
+        <button class="btn btn-accent" id="mapRefreshBtn" title="Reload network topology map">Refresh</button>
+        <button class="btn btn-sm" id="mapResetLayoutBtn" title="Clear pinned node and subnet positions">Reset Layout</button>
+        <button class="btn btn-sm" id="mapExportPngBtn" title="Download Network Map as PNG image">PNG</button>
+        <button class="btn btn-sm" id="mapExportJsonBtn" title="Download Network Map topology as JSON">JSON</button>
+        <button class="btn btn-sm" id="mapExportGraphmlBtn" title="Download Network Map as GraphML for Gephi/yEd">GraphML</button>
+        <button class="btn btn-sm" id="mapExportMermaidBtn" title="Download Network Map as Mermaid flowchart">Mermaid</button>
+        <span id="mapSummaryLabel" class="muted" style="margin-left:auto;"></span>
+      </div>
+
+      <div style="display:grid; grid-template-columns:1.8fr 1fr; gap:10px; flex:1; min-height:0;">
+        <div class="pane" style="min-height:0;">
+          <div class="pane-header">
+            <span>Network Topology Map (Drag nodes to pin, click to inspect)</span>
+            <span style="font-size:11px; font-weight:400;" class="muted">
+              &#9670; PLC &nbsp; &#9632; Server &nbsp; &#9650; DNS &nbsp; &#9679; Host &nbsp; &#9678; Gateway
+            </span>
+          </div>
+          <canvas id="networkMapCanvas" style="width:100%; flex:1; min-height:0; display:block; background:#0b1117; cursor:grab;"></canvas>
+        </div>
+
+        <div class="pane" style="min-height:0;">
+          <div class="pane-header">
+            <span>Asset Inspector</span>
+            <span id="mapNodeRiskBadge" class="muted">Select a node</span>
+          </div>
+          <div id="mapInspectorBody" class="session-inspector-body">
+            <div class="empty-state">Click any asset node on the map to view MAC/OUI vendor, hostnames, role, zone, and traffic links.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CASES TAB -->
+    <section id="tab-cases" class="tab-panel">
+      <div class="sessions-toolbar">
+        <input type="text" id="caseTitleInput" placeholder="New Case title (e.g. PLC Unauthorized Write Investigation)..." style="max-width:300px;" />
+        <select id="caseSeveritySelect">
+          <option value="low">Low</option>
+          <option value="medium" selected>Medium</option>
+          <option value="high">High</option>
+          <option value="critical">Critical</option>
+        </select>
+        <input type="text" id="caseDescInput" placeholder="Description..." />
+        <button class="btn btn-primary" id="createCaseBtn" title="Create a new investigation case">Create Case</button>
+        <button class="btn btn-accent" id="autoTriageBtn" title="Auto-create cases from playbooks & alerts in active capture">Auto-Triage Capture</button>
+        <span id="caseAutoStatus" class="muted"></span>
+      </div>
+      <div class="split-sessions" style="flex:1; min-height:0;">
+        <div class="pane">
+          <div class="pane-header"><span>Investigation Cases</span></div>
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead><tr><th>ID</th><th>Title</th><th>Severity</th><th>Status</th><th>Items</th><th>Action</th></tr></thead>
+              <tbody id="casesTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="pane">
+          <div class="pane-header">
+            <span>Case Evidence &amp; MITRE ATT&amp;CK</span>
+            <button class="btn btn-sm btn-accent" id="downloadCaseReportBtn" title="Export enriched Markdown incident report with artifacts and topology" disabled>Export Markdown Report</button>
+          </div>
+          <div id="caseDetailBody" class="session-inspector-body">
+            <div class="empty-state">Select a case to view linked packets, sessions, MITRE techniques, and export a report.</div>
+          </div>
+        </div>
+      </div>
+      <div class="pane" style="padding:8px 12px; gap:6px; flex-shrink:0; max-height:175px;">
+        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+          <strong style="font-size:12px;">Case Playbooks (Auto-Rules):</strong>
+          <input type="text" id="caseRuleNameInput" placeholder="Rule name" style="width:120px;" />
+          <input type="text" id="caseRuleTagInput" placeholder="Match tag (e.g. ics-write)" style="width:160px;" />
+          <select id="caseRuleSevSelect">
+            <option value="medium">Medium</option>
+            <option value="high" selected>High</option>
+            <option value="critical">Critical</option>
+          </select>
+          <input type="text" id="caseRuleTplInput" value="Playbook Alert: {tag} ({dst_ip})" placeholder="Title template" style="flex:1;" />
+          <button class="btn btn-sm btn-accent" id="addCaseRuleBtn" title="Save automated case creation playbook rule">Add Playbook</button>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead><tr><th>Name</th><th>Match Tag</th><th>Severity</th><th>Title Template</th><th>Action</th></tr></thead>
+            <tbody id="caseRulesTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
     <!-- INTEL / RULES TAB -->
     <section id="tab-intel" class="tab-panel">
       <div class="sessions-toolbar">
-        <button class="btn btn-primary" id="scanCaptureIntelBtn">Scan Active Capture</button>
+        <button class="btn btn-primary" id="scanCaptureIntelBtn" title="Scan active capture against all IOCs and signature rules">Scan Active Capture</button>
+        <button class="btn btn-accent" id="loadStarterPackBtn" title="Load built-in threat-hunting signature rules and case playbooks">Load Starter Pack</button>
+        <button class="btn btn-sm" id="exportStixBtn" title="Export IOC watchlist as a STIX 2.1 JSON bundle">Export STIX 2.1</button>
+        <label class="btn btn-sm" for="importLogsInput" title="Import Suricata EVE JSON or Zeek JSON logs as sessions">Import Suricata/Zeek Logs</label>
+        <input type="file" id="importLogsInput" accept=".json,.jsonl,.log" hidden />
         <span id="intelScanStatus" class="muted">Add IOCs or signature rules below, then scan any capture.</span>
       </div>
       <div class="split-horizontal" style="height:auto; flex:1; min-height:0;">
@@ -386,6 +522,18 @@
           </div>
         </div>
       </div>
+      <div class="pane" style="padding:8px 12px; gap:6px; flex-shrink:0; max-height:190px;">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <strong style="font-size:12px;">Carved HTTP Artifacts (Active Capture)</strong>
+          <span id="captureArtifactsCount" class="muted">0 artifacts</span>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead><tr><th>Session</th><th>Filename</th><th>Type</th><th>Size</th><th>SHA-256</th><th>Action</th></tr></thead>
+            <tbody id="captureArtifactsBody"></tbody>
+          </table>
+        </div>
+      </div>
     </section>
 
     <!-- STATISTICS TAB -->
@@ -404,26 +552,71 @@
         <div class="pane" style="padding:10px; gap:6px;">
           <div style="display:flex; justify-content:space-between; align-items:center;">
             <strong>Watch Folder Auto-Ingest</strong>
-            <button class="btn btn-sm btn-accent" id="scanWatchBtn">Scan Watch Folder</button>
+            <button class="btn btn-sm btn-accent" id="scanWatchBtn" title="Ingest all pending PCAP files in the watch folder">Scan Watch Folder</button>
           </div>
           <div id="watchStatusText" class="muted" style="font-family:var(--mono); font-size:11px;">Loading...</div>
         </div>
         <div class="pane" style="padding:10px; gap:6px;">
-          <div style="display:flex; justify-content:space-between; align-items:center;">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
             <strong>Live Interface Capture</strong>
-            <div style="display:flex; gap:6px; align-items:center;">
-              <select id="liveIfaceSelect" style="max-width:160px;"></select>
-              <input type="text" id="liveDurationInput" value="5" style="width:45px;" title="Duration (sec)" />
-              <button class="btn btn-sm btn-primary" id="startLiveBtn">Capture</button>
+            <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+              <select id="liveIfaceSelect" style="max-width:130px;"></select>
+              <input type="text" id="liveBpfInput" placeholder="BPF (e.g. tcp port 443)" style="width:135px;" />
+              <label style="display:inline-flex; align-items:center; gap:4px; font-size:11px; color:var(--muted);">
+                <input type="text" id="liveDurationInput" value="5" style="width:40px; text-align:center;" title="Capture duration in seconds (1-60)" />
+                <span>sec</span>
+              </label>
+              <button class="btn btn-sm btn-primary" id="startLiveBtn" title="Start a bounded live packet capture on the selected interface">Capture</button>
             </div>
           </div>
           <div id="liveStatusText" class="muted" style="font-family:var(--mono); font-size:11px;">Checking capture tools...</div>
         </div>
       </div>
+      <div class="pane" style="padding:8px 12px; flex-direction:row; align-items:center; justify-content:space-between; flex-shrink:0; gap:12px;">
+        <span id="opsHealthText" class="muted" style="font-family:var(--mono); font-size:11px;">System Health: loading...</span>
+        <div style="display:flex; gap:10px; align-items:center; font-size:12px;">
+          <label><input type="checkbox" id="settingCarveHttp" checked /> Carve HTTP</label>
+          <label><input type="checkbox" id="settingRedactPii" /> Redact PII</label>
+          <label><input type="checkbox" id="settingAutoCase" /> Auto-Case on Ingest</label>
+          <button class="btn btn-sm" id="saveSettingsBtn" title="Save HTTP carving, PII redaction, and auto-case settings">Save Settings</button>
+        </div>
+      </div>
+      <div class="pane" style="padding:8px 12px; flex-direction:column; gap:8px; flex-shrink:0;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+          <strong>Deploy Remote Sensor</strong>
+          <div id="connectedSensorsList" style="display:flex; gap:6px; flex-wrap:wrap; font-size:11px;"></div>
+        </div>
+        <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+          <select id="deploySensorOs">
+            <option value="linux">Linux (systemd)</option>
+            <option value="windows">Windows (Task)</option>
+          </select>
+          <input type="text" id="deploySensorServer" placeholder="Server URL" style="width:170px;" />
+          <input type="text" id="deploySensorName" value="sensor-01" placeholder="Sensor Name" style="width:110px;" />
+          <input type="text" id="deploySensorIface" value="eth0" placeholder="Interface" style="width:90px;" />
+          <input type="text" id="deploySensorInterval" value="30" style="width:45px;" title="Interval (sec)" />
+          <input type="text" id="deploySensorBpf" placeholder="BPF (e.g. not port 8000)" style="width:155px;" />
+          <input type="text" id="deploySensorKey" placeholder="Optional API Key" style="width:120px;" />
+          <button class="btn btn-sm btn-accent" id="copySensorCmdBtn" title="Copy one-line installer command to clipboard">Copy One-Liner</button>
+          <button class="btn btn-sm" id="downloadInstallerBtn" title="Download generated .sh or .ps1 installer script">Download Installer</button>
+          <button class="btn btn-sm" id="downloadSensorPyBtn" title="Download standalone packetscope_sensor.py script">Download .py</button>
+        </div>
+        <div id="deploySensorPreview" class="muted" style="font-family:var(--mono); font-size:11px; word-break:break-all;"></div>
+      </div>
+      <div class="pane" style="padding:8px 12px; flex-direction:column; gap:6px; flex-shrink:0;">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <strong>Capture Baseline Diff</strong>
+          <select id="diffBaselineSelect"></select>
+          <span class="muted">vs.</span>
+          <select id="diffTargetSelect"></select>
+          <button class="btn btn-sm btn-accent" id="runDiffBtn" title="Compare baseline vs. target capture for new IPs, ports, JA3s, and domains">Compare</button>
+        </div>
+        <div id="diffResultsBox" class="muted" style="font-family:var(--mono); font-size:11px;">Select a baseline and target capture to find new IPs, ports, JA3s, and domains.</div>
+      </div>
       <div class="pane" style="flex:1; min-height:0;">
         <div class="pane-header">
           <span>Capture Library</span>
-          <button class="btn btn-sm" id="refreshCapturesBtn">Refresh</button>
+          <button class="btn btn-sm" id="refreshCapturesBtn" title="Refresh capture library list">Refresh</button>
         </div>
         <div class="table-scroll">
           <table class="data-table">
@@ -441,6 +634,18 @@
               </tr>
             </thead>
             <tbody id="capturesTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="pane" style="padding:8px 12px; gap:6px; flex-shrink:0; max-height:155px;">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <strong style="font-size:12px;">Recent Audit Log</strong>
+          <span id="authStatusBadge" class="muted" style="font-family:var(--mono); font-size:11px;"></span>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead><tr><th>Time</th><th>User</th><th>Action</th><th>Resource</th><th>Detail</th></tr></thead>
+            <tbody id="auditLogBody"></tbody>
           </table>
         </div>
       </div>
