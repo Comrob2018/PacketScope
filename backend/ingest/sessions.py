@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session as DbSession
 
 from backend.models import Capture, IOCEntry, Packet, Session
 from backend.ingest.reader import iter_capture_packets
-from backend.ingest.decoder import classify_ip, decode_packet
+from backend.ingest.decoder import classify_ip, compute_community_id, decode_packet
 
 
 PORT_SERVICE_MAP = {
@@ -131,6 +131,15 @@ class _SessionAccumulator:
         self.tls_ja3: list[str] = []
         self.tls_ja3s: list[str] = []
         self.tls_cert_subjects: list[str] = []
+        self.vlan_ids: list[int] = []
+        self.src_mac: Optional[str] = None
+        self.dst_mac: Optional[str] = None
+        self.dhcp_hostnames: list[str] = []
+        self.dns_answers: list[str] = []
+        self.encryption_status: str = "Cleartext"
+        self.tls_cert_self_signed: bool = False
+        self.tls_cert_expired: bool = False
+        self.has_cleartext_creds: bool = False
         self.ics_write: bool = False
         self.extra_tags: list[str] = []
 
@@ -195,8 +204,28 @@ class _SessionAccumulator:
             self.tls_ja3s.append(meta["tls_ja3s"])
         if "tls_cert_subject" in meta and meta["tls_cert_subject"] not in self.tls_cert_subjects:
             self.tls_cert_subjects.append(meta["tls_cert_subject"])
+        if meta.get("tls_cert_self_signed"):
+            self.tls_cert_self_signed = True
+        if meta.get("tls_cert_expired"):
+            self.tls_cert_expired = True
+        if meta.get("has_cleartext_creds"):
+            self.has_cleartext_creds = True
         if meta.get("ics_write"):
             self.ics_write = True
+        for vid in meta.get("vlan_ids", []):
+            if vid not in self.vlan_ids:
+                self.vlan_ids.append(vid)
+        if not self.src_mac and decoded["src_ip"] == self.src_ip and meta.get("eth_src"):
+            self.src_mac = meta["eth_src"]
+        if not self.dst_mac and decoded["dst_ip"] == self.dst_ip and meta.get("eth_dst"):
+            self.dst_mac = meta["eth_dst"]
+        if "dhcp_hostname" in meta and meta["dhcp_hostname"] not in self.dhcp_hostnames:
+            self.dhcp_hostnames.append(meta["dhcp_hostname"])
+        for ans in meta.get("dns_answers", []):
+            if ans not in self.dns_answers:
+                self.dns_answers.append(ans)
+        if decoded.get("encryption_status") == "Encrypted (Metadata Only)":
+            self.encryption_status = "Encrypted (Metadata Only)"
 
     def tcp_state(self) -> Optional[str]:
         if self.protocol != "TCP":
@@ -242,6 +271,12 @@ class _SessionAccumulator:
 
         if self.seen_rst:
             tags.append("tcp-reset")
+        if self.tls_cert_self_signed:
+            tags.append("self-signed-cert")
+        if self.tls_cert_expired:
+            tags.append("expired-cert")
+        if self.has_cleartext_creds:
+            tags.append("cleartext-creds")
 
         if 4444 in (self.src_port, self.dst_port):
             tags.append("metasploit-port")
@@ -292,6 +327,20 @@ class _SessionAccumulator:
             meta["tls_cert_subjects"] = self.tls_cert_subjects
         meta["src_scope"] = classify_ip(self.src_ip)
         meta["dst_scope"] = classify_ip(self.dst_ip)
+        meta["encryption_status"] = self.encryption_status
+        if self.vlan_ids:
+            meta["vlan_ids"] = self.vlan_ids
+        if self.src_mac:
+            meta["src_mac"] = self.src_mac
+        if self.dst_mac:
+            meta["dst_mac"] = self.dst_mac
+        if self.dhcp_hostnames:
+            meta["dhcp_hostnames"] = self.dhcp_hostnames
+        if self.dns_answers:
+            meta["dns_answers"] = self.dns_answers
+        cid = compute_community_id(self.src_ip, self.src_port, self.dst_ip, self.dst_port, self.protocol)
+        if cid:
+            meta["community_id"] = cid
         tags = self._compute_tags()
         if tags:
             meta["tags"] = tags
@@ -469,6 +518,12 @@ def ingest_capture(db: DbSession, capture_id: int) -> Capture:
         capture.status = "completed"
         db.commit()
         db.refresh(capture)
+
+        from backend.config import RUNTIME_SETTINGS
+        if RUNTIME_SETTINGS.get("auto_case_on_ingest"):
+            from backend.api.cases import auto_triage_capture
+            auto_triage_capture(db, capture_id)
+
         return capture
 
     except Exception as exc:
