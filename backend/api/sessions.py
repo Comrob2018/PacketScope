@@ -1,11 +1,18 @@
+import base64
+from collections import Counter
+import csv
 from datetime import datetime
 import hashlib
+import io
+import json
+import math
 import re
 from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from sqlalchemy import String, cast, or_
+from sqlalchemy import String, cast, func, not_, or_
 from sqlalchemy.orm import Session as DbSession
 
+from backend.config import RUNTIME_SETTINGS
 from backend.database import get_db
 from backend.ingest.decoder import decode_packet
 from backend.ingest.exporter import build_pcap_bytes
@@ -14,6 +21,25 @@ from backend.models import Capture, Packet, Session
 from backend.schemas import PacketOut, PaginatedPackets, PaginatedSessions, SessionOut
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
+
+
+def apply_session_search(query, q: Optional[str]):
+    if not q or not q.strip():
+        return query
+    for raw_part in q.strip().split():
+        negate = raw_part.startswith("!") and len(raw_part) > 1
+        val = raw_part[1:] if negate else raw_part
+        term = f"%{val}%"
+        match_expr = or_(
+            func.coalesce(Session.src_ip, "").ilike(term),
+            func.coalesce(Session.dst_ip, "").ilike(term),
+            func.coalesce(Session.service, "").ilike(term),
+            func.coalesce(Session.protocol, "").ilike(term),
+            func.coalesce(Session.flow_id, "").ilike(term),
+            func.coalesce(cast(Session.metadata_json, String), "").ilike(term),
+        )
+        query = query.filter(not_(match_expr) if negate else match_expr)
+    return query
 
 
 @router.get("", response_model=PaginatedSessions)
@@ -50,18 +76,7 @@ def search_sessions(
         query = query.filter(Session.last_seen >= start_time)
     if end_time:
         query = query.filter(Session.first_seen <= end_time)
-    if q and q.strip():
-        term = f"%{q.strip()}%"
-        query = query.filter(
-            or_(
-                Session.src_ip.ilike(term),
-                Session.dst_ip.ilike(term),
-                Session.service.ilike(term),
-                Session.protocol.ilike(term),
-                Session.flow_id.ilike(term),
-                cast(Session.metadata_json, String).ilike(term),
-            )
-        )
+    query = apply_session_search(query, q)
 
     total = query.count()
 
@@ -80,6 +95,55 @@ def search_sessions(
         offset=offset,
         items=[SessionOut.model_validate(item) for item in items],
     )
+
+
+@router.get("/export/csv")
+def export_sessions_csv(
+    capture_id: Optional[int] = None,
+    q: Optional[str] = None,
+    start_time: Optional[datetime] = None,
+    end_time: Optional[datetime] = None,
+    limit: int = Query(default=10000, ge=1, le=50000),
+    db: DbSession = Depends(get_db),
+):
+    query = db.query(Session)
+    if capture_id is not None:
+        query = query.filter(Session.capture_id == capture_id)
+    if start_time:
+        query = query.filter(Session.last_seen >= start_time)
+    if end_time:
+        query = query.filter(Session.first_seen <= end_time)
+    query = apply_session_search(query, q)
+    items = query.order_by(Session.first_seen.asc()).limit(limit).all()
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["id", "capture_id", "first_seen", "last_seen", "duration", "src_ip", "src_port", "dst_ip", "dst_port", "protocol", "service", "tcp_state", "packet_count", "byte_count", "flow_id"])
+    for s in items:
+        writer.writerow([s.id, s.capture_id, s.first_seen.isoformat(), s.last_seen.isoformat(), s.duration, s.src_ip or "", s.src_port or "", s.dst_ip or "", s.dst_port or "", s.protocol, s.service or "", s.tcp_state or "", s.packet_count, s.byte_count, s.flow_id])
+    return Response(content=buf.getvalue(), media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="sessions_export.csv"'})
+
+
+@router.get("/export/jsonl")
+def export_sessions_jsonl(
+    capture_id: Optional[int] = None,
+    q: Optional[str] = None,
+    start_time: Optional[datetime] = None,
+    end_time: Optional[datetime] = None,
+    limit: int = Query(default=10000, ge=1, le=50000),
+    db: DbSession = Depends(get_db),
+):
+    query = db.query(Session)
+    if capture_id is not None:
+        query = query.filter(Session.capture_id == capture_id)
+    if start_time:
+        query = query.filter(Session.last_seen >= start_time)
+    if end_time:
+        query = query.filter(Session.first_seen <= end_time)
+    query = apply_session_search(query, q)
+    items = query.order_by(Session.first_seen.asc()).limit(limit).all()
+    lines = [json.dumps(SessionOut.model_validate(s).model_dump(mode="json")) for s in items]
+    return Response(content="\n".join(lines), media_type="application/x-ndjson", headers={"Content-Disposition": 'attachment; filename="sessions_export.jsonl"'})
 
 
 @router.get("/{session_id}", response_model=SessionOut)
@@ -188,6 +252,14 @@ def _reassemble_tcp_direction(segments: list[dict[str, Any]]) -> tuple[list[dict
     return result, retransmissions, gaps
 
 
+def _redact_text(text: str) -> str:
+    if not RUNTIME_SETTINGS.get("redact_pii"):
+        return text
+    text = re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "[REDACTED_EMAIL]", text)
+    text = re.sub(r"(Bearer\s+)[A-Za-z0-9\-._~+/]+=*", r"\1[REDACTED_TOKEN]", text, flags=re.IGNORECASE)
+    return text
+
+
 @router.get("/{session_id}/payload")
 def get_session_payload(session_id: int, db: DbSession = Depends(get_db)):
     sess = db.query(Session).filter(Session.id == session_id).first()
@@ -259,7 +331,7 @@ def get_session_payload(session_id: int, db: DbSession = Depends(get_db)):
                 "dst": seg["dst"],
                 "length": len(payload),
                 "gap_before": seg.get("gap_before", 0),
-                "text": payload.decode("utf-8", errors="replace"),
+                "text": _redact_text(payload.decode("utf-8", errors="replace")),
                 "hex": payload.hex(),
             }
         )
@@ -296,6 +368,8 @@ def _decode_chunked_body(raw_body: bytes) -> bytes:
 
 
 def _carve_http_artifacts(db: DbSession, session_id: int) -> list[dict[str, Any]]:
+    if not RUNTIME_SETTINGS.get("carve_http", True):
+        return []
     sess = db.query(Session).filter(Session.id == session_id).first()
     if not sess:
         raise HTTPException(status_code=404, detail="Session not found")
@@ -383,6 +457,13 @@ def _carve_http_artifacts(db: DbSession, session_id: int) -> list[dict[str, Any]
                 ext = ct.split("/")[-1].split("+")[0] if "/" in ct else "bin"
                 filename = f"artifact_{len(artifacts)}.{ext}"
 
+            magic_type = _detect_magic_type(body)
+            entropy = _shannon_entropy_bytes(body)
+            magic_mismatch = bool(
+                magic_type in ("PE/EXE", "ELF", "ZIP/Office")
+                and (ct.startswith("text/") or ct.startswith("image/"))
+            )
+
             artifacts.append(
                 {
                     "index": len(artifacts),
@@ -393,6 +474,9 @@ def _carve_http_artifacts(db: DbSession, session_id: int) -> list[dict[str, Any]
                     "size": len(body),
                     "sha256": hashlib.sha256(body).hexdigest(),
                     "md5": hashlib.md5(body).hexdigest(),
+                    "magic_type": magic_type,
+                    "entropy": entropy,
+                    "magic_mismatch": magic_mismatch,
                     "preview": body[:256].decode("utf-8", errors="replace"),
                     "raw_bytes": body,
                 }
@@ -422,3 +506,94 @@ def download_session_artifact(session_id: int, artifact_idx: int, db: DbSession 
         media_type=art["content_type"] or "application/octet-stream",
         headers={"Content-Disposition": f'attachment; filename="{art["filename"]}"'},
     )
+
+
+def _detect_magic_type(data: bytes) -> Optional[str]:
+    if data.startswith(b"MZ"):
+        return "PE/EXE"
+    if data.startswith(b"\x7fELF"):
+        return "ELF"
+    if data.startswith(b"%PDF-"):
+        return "PDF"
+    if data.startswith(b"PK\x03\x04"):
+        return "ZIP/Office"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "PNG"
+    if data.startswith(b"\x1f\x8b"):
+        return "GZIP"
+    return None
+
+
+def _shannon_entropy_bytes(data: bytes) -> float:
+    if not data:
+        return 0.0
+    counts = Counter(data)
+    n = len(data)
+    return round(-sum((c / n) * math.log2(c / n) for c in counts.values()), 3)
+
+
+def _get_session_stream_bytes(db: DbSession, session_id: int) -> tuple[Session, bytes]:
+    sess = db.query(Session).filter(Session.id == session_id).first()
+    if not sess:
+        raise HTTPException(status_code=404, detail="Session not found")
+    capture = db.query(Capture).filter(Capture.id == sess.capture_id).first()
+    if not capture:
+        raise HTTPException(status_code=404, detail="Capture not found")
+    packets = (
+        db.query(Packet)
+        .filter(Packet.capture_id == sess.capture_id, Packet.flow_id == sess.flow_id)
+        .order_by(Packet.capture_index.asc())
+        .all()
+    )
+    buf = bytearray()
+    for p in packets:
+        raw = read_raw_packet(capture.file_path, p.raw_offset, p.raw_length)
+        dec = decode_packet(raw, linktype=p.linktype)
+        if dec.get("app_payload"):
+            buf.extend(dec["app_payload"])
+    return sess, bytes(buf)
+
+
+@router.get("/{session_id}/strings")
+def extract_session_strings(session_id: int, min_len: int = Query(default=4, ge=3, le=32), db: DbSession = Depends(get_db)):
+    _sess, data = _get_session_stream_bytes(db, session_id)
+    pattern = re.compile(rb"[\x20-\x7e]{" + str(min_len).encode() + rb",}")
+    strings = [m.group(0).decode("ascii", errors="replace") for m in pattern.finditer(data)][:500]
+    joined = "\n".join(strings)
+    urls = sorted(set(re.findall(r"https?://[^\s'\"<>]+", joined)))[:50]
+    ips = sorted(set(re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", joined)))[:50]
+    return {
+        "session_id": session_id,
+        "count": len(strings),
+        "urls": urls,
+        "ips": ips,
+        "strings": strings,
+    }
+
+
+@router.get("/{session_id}/credentials")
+def extract_session_credentials(session_id: int, db: DbSession = Depends(get_db)):
+    _sess, data = _get_session_stream_bytes(db, session_id)
+    text = data.decode("latin-1", errors="replace")
+    findings: list[dict[str, str]] = []
+    redact = bool(RUNTIME_SETTINGS.get("redact_pii"))
+
+    for m in re.finditer(r"Authorization:\s*Basic\s+([A-Za-z0-9+/=]+)", text, re.IGNORECASE):
+        raw_b64 = m.group(1)
+        try:
+            decoded = base64.b64decode(raw_b64).decode("utf-8", errors="replace")
+        except Exception:
+            decoded = raw_b64
+        findings.append({"type": "HTTP Basic Auth", "value": "[REDACTED]" if redact else decoded})
+
+    for m in re.finditer(r"Authorization:\s*Bearer\s+([A-Za-z0-9\-._~+/]+=*)", text, re.IGNORECASE):
+        findings.append({"type": "Bearer Token", "value": "[REDACTED]" if redact else m.group(1)})
+
+    for m in re.finditer(r"^(USER|PASS)\s+(.+)$", text, re.MULTILINE | re.IGNORECASE):
+        val = f"{m.group(1).upper()} {'[REDACTED]' if redact and m.group(1).upper() == 'PASS' else m.group(2).strip()}"
+        findings.append({"type": "FTP Credential", "value": val})
+
+    for m in re.finditer(r"-----BEGIN [A-Z ]*PRIVATE KEY-----", text):
+        findings.append({"type": "Private Key Header", "value": m.group(0)})
+
+    return {"session_id": session_id, "count": len(findings), "findings": findings}
