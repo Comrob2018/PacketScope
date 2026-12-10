@@ -173,13 +173,13 @@ def run_live_capture(req: LiveCaptureIn, db: DbSession = Depends(get_db)):
 
 @router.get("/sensor/script")
 def download_sensor_script():
-    script_path = BASE_DIR / "sensor" / "packetscope_sensor.py"
+    script_path = BASE_DIR / "sensor" / "wirechisel_sensor.py"
     if not script_path.exists():
         raise HTTPException(status_code=404, detail="Sensor script not found")
     return Response(
         content=script_path.read_text(encoding="utf-8"),
         media_type="text/x-python",
-        headers={"Content-Disposition": 'attachment; filename="packetscope_sensor.py"'},
+        headers={"Content-Disposition": 'attachment; filename="wirechisel_sensor.py"'},
     )
 
 
@@ -205,17 +205,17 @@ def download_sensor_installer(
             extra_args.append("--compress")
         arg_str = " ".join(extra_args)
         ps1 = f"""$ErrorActionPreference = 'Stop'
-$InstallDir = 'C:\\ProgramData\\PacketScope'
+$InstallDir = 'C:\\ProgramData\\WireChisel'
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-$ScriptPath = Join-Path $InstallDir 'packetscope_sensor.py'
+$ScriptPath = Join-Path $InstallDir 'wirechisel_sensor.py'
 Invoke-WebRequest -Uri '{srv}/api/live/sensor/script' -OutFile $ScriptPath -UseBasicParsing
 $Py = (Get-Command python).Source
 $Args = "`"$ScriptPath`" --server `"{srv}`" --sensor-name `"{sensor_name}`" --interface `"{interface}`" --interval {interval} --spool-dir `"$InstallDir\\spool`" {arg_str}"
 $Action = New-ScheduledTaskAction -Execute $Py -Argument $Args
 $Trigger = New-ScheduledTaskTrigger -AtStartup
-Register-ScheduledTask -TaskName 'PacketScopeSensor' -Action $Action -Trigger $Trigger -Force | Out-Null
-Start-ScheduledTask -TaskName 'PacketScopeSensor'
-Write-Host "PacketScope sensor '{sensor_name}' installed and started."
+Register-ScheduledTask -TaskName 'WireChiselSensor' -Action $Action -Trigger $Trigger -Force | Out-Null
+Start-ScheduledTask -TaskName 'WireChiselSensor'
+Write-Host "WireChisel sensor '{sensor_name}' installed and started."
 """
         return Response(
             content=ps1,
@@ -230,20 +230,20 @@ Write-Host "PacketScope sensor '{sensor_name}' installed and started."
 
     sh = f"""#!/usr/bin/env bash
 set -euo pipefail
-INSTALL_DIR="/opt/packetscope"
+INSTALL_DIR="/opt/wirechisel"
 mkdir -p "$INSTALL_DIR/spool"
-curl -fsSL {shlex.quote(srv + "/api/live/sensor/script")} -o "$INSTALL_DIR/packetscope_sensor.py"
-chmod +x "$INSTALL_DIR/packetscope_sensor.py"
+curl -fsSL {shlex.quote(srv + "/api/live/sensor/script")} -o "$INSTALL_DIR/wirechisel_sensor.py"
+chmod +x "$INSTALL_DIR/wirechisel_sensor.py"
 
-cat >/etc/systemd/system/packetscope-sensor.service <<EOF
+cat >/etc/systemd/system/wirechisel-sensor.service <<EOF
 [Unit]
-Description=PacketScope Remote Sensor ({sensor_name})
+Description=WireChisel Remote Sensor ({sensor_name})
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/env python3 $INSTALL_DIR/packetscope_sensor.py --server {shlex.quote(srv)} --sensor-name {shlex.quote(sensor_name)} --interface {shlex.quote(interface)} --interval {interval} --spool-dir $INSTALL_DIR/spool {exec_flags}
+ExecStart=/usr/bin/env python3 $INSTALL_DIR/wirechisel_sensor.py --server {shlex.quote(srv)} --sensor-name {shlex.quote(sensor_name)} --interface {shlex.quote(interface)} --interval {interval} --spool-dir $INSTALL_DIR/spool {exec_flags}
 Restart=always
 RestartSec=5
 
@@ -252,8 +252,8 @@ WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
-systemctl enable --now packetscope-sensor.service
-echo "PacketScope sensor '{sensor_name}' installed and started."
+systemctl enable --now wirechisel-sensor.service
+echo "WireChisel sensor '{sensor_name}' installed and started."
 """
     return Response(
         content=sh,
