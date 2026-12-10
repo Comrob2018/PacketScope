@@ -1645,11 +1645,12 @@ async function loadCases() {
               <td><span class="tag-pill">${escapeHtml(r.match_tag)}</span></td>
               <td>${escapeHtml(r.severity.toUpperCase())}</td>
               <td>${escapeHtml(r.case_title_template)}</td>
+              <td>${r.auto_legal_hold ? '<span class="tag-pill tag-alert">Legal Hold</span>' : ""}${r.notify_webhook ? '<span class="tag-pill">Webhook</span>' : ""}</td>
               <td><button class="btn btn-sm btn-danger" onclick="deleteCaseRule(${r.id})">Delete</button></td>
             </tr>`
           )
           .join("")
-      : '<tr><td colspan="5" class="empty-state">No custom playbooks yet (default auto-triage still catches high-severity tags).</td></tr>';
+      : '<tr><td colspan="6" class="empty-state">No custom playbooks yet (default auto-triage still catches high-severity tags).</td></tr>';
   }
 }
 
@@ -2437,6 +2438,8 @@ function initEvents() {
         match_tag: matchTag,
         severity: $("caseRuleSevSelect").value,
         case_title_template: $("caseRuleTplInput").value.trim() || "Playbook Alert: {tag} ({dst_ip})",
+        auto_legal_hold: $("caseRuleLegalHold").checked,
+        notify_webhook: $("caseRuleWebhook").checked,
       }),
     });
     $("caseRuleNameInput").value = "";
