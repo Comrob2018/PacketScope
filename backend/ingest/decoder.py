@@ -1,4 +1,5 @@
-from datetime import datetime
+import base64
+from datetime import datetime, timezone
 import hashlib
 import ipaddress
 import socket
@@ -6,6 +7,8 @@ import struct
 from typing import Any, Optional
 import dpkt
 from cryptography import x509
+
+from backend.ingest.plugins import run_dissector_plugins
 
 
 HTTP_METHODS = (b"GET ", b"POST ", b"PUT ", b"DELETE ", b"HEAD ", b"OPTIONS ", b"PATCH ", b"CONNECT ", b"TRACE ")
@@ -121,6 +124,43 @@ def compute_flow_id(
     ep_b = (dst_ip or "", dst_port or 0)
     ordered = sorted([ep_a, ep_b])
     return f"{ordered[0][0]}:{ordered[0][1]}-{ordered[1][0]}:{ordered[1][1]}-{protocol}"
+
+
+def compute_community_id(
+    src_ip: Optional[str],
+    src_port: Optional[int],
+    dst_ip: Optional[str],
+    dst_port: Optional[int],
+    protocol: str,
+    seed: int = 0,
+) -> Optional[str]:
+    if not src_ip or not dst_ip:
+        return None
+    proto_map = {"TCP": 6, "UDP": 17, "ICMP": 1, "ICMPV6": 58, "SCTP": 132}
+    proto_num = proto_map.get(protocol.upper())
+    if proto_num is None:
+        return None
+    try:
+        a_bytes = ipaddress.ip_address(src_ip).packed
+        b_bytes = ipaddress.ip_address(dst_ip).packed
+    except ValueError:
+        return None
+
+    p_a = src_port or 0
+    p_b = dst_port or 0
+    if (a_bytes, p_a) <= (b_bytes, p_b):
+        ep1, ep2, port1, port2 = a_bytes, b_bytes, p_a, p_b
+    else:
+        ep1, ep2, port1, port2 = b_bytes, a_bytes, p_b, p_a
+
+    h = hashlib.sha1()
+    h.update(struct.pack("!H", seed))
+    h.update(ep1)
+    h.update(ep2)
+    h.update(struct.pack("!BB", proto_num, 0))
+    if proto_num in (6, 17, 132):
+        h.update(struct.pack("!HH", port1, port2))
+    return "1:" + base64.b64encode(h.digest()).decode("ascii")
 
 
 def format_tcp_flags(flags: int) -> str:
@@ -291,6 +331,10 @@ def _parse_tls_handshake(payload: bytes) -> dict[str, Any]:
                         cert = x509.load_der_x509_certificate(payload[pos : pos + cert_len])
                         meta["tls_cert_subject"] = cert.subject.rfc4514_string()
                         meta["tls_cert_issuer"] = cert.issuer.rfc4514_string()
+                        if cert.subject == cert.issuer:
+                            meta["tls_cert_self_signed"] = True
+                        if cert.not_valid_after_utc < datetime.now(timezone.utc):
+                            meta["tls_cert_expired"] = True
                         try:
                             san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName)
                             dns_names = san.value.get_values_for_type(x509.DNSName)
@@ -419,7 +463,8 @@ def _parse_dhcp_payload(payload: bytes) -> dict[str, Any]:
         oval = payload[pos + 2 : pos + 2 + olen]
         if opt == 53 and len(oval) >= 1:
             meta["dhcp_msg_type"] = DHCP_MSG_TYPES.get(oval[0], str(oval[0]))
-            break
+        elif opt == 12 and len(oval) >= 1:
+            meta["dhcp_hostname"] = oval.decode("utf-8", errors="replace").strip("\x00")
         pos += 2 + olen
     return meta
 
@@ -486,19 +531,140 @@ def _parse_bacnet_payload(payload: bytes) -> dict[str, Any]:
     }
 
 
+def _parse_ftp_payload(payload: bytes) -> dict[str, Any]:
+    line = payload.split(b"\r\n", 1)[0].decode("latin-1", errors="replace").strip()
+    if not line:
+        return {}
+    cmd = line.split(" ", 1)[0].upper()
+    if cmd in ("USER", "PASS", "RETR", "STOR", "LIST", "PWD", "CWD", "PORT", "PASV", "QUIT"):
+        return {"ftp_command": line[:128]}
+    if len(cmd) == 3 and cmd.isdigit():
+        return {"ftp_response": line[:128]}
+    return {}
+
+
+def _parse_smtp_payload(payload: bytes) -> dict[str, Any]:
+    line = payload.split(b"\r\n", 1)[0].decode("latin-1", errors="replace").strip()
+    if not line:
+        return {}
+    upper = line.upper()
+    if any(upper.startswith(p) for p in ("EHLO ", "HELO ", "MAIL FROM:", "RCPT TO:", "DATA", "STARTTLS", "QUIT")):
+        return {"smtp_command": line[:128]}
+    if len(line) >= 3 and line[:3].isdigit() and (len(line) == 3 or line[3] in (" ", "-")):
+        return {"smtp_response": line[:128]}
+    return {}
+
+
+def _parse_smb2_payload(payload: bytes) -> dict[str, Any]:
+    # NetBIOS Session Service (4B) + \xfeSMB or direct \xfeSMB
+    idx = payload.find(b"\xfeSMB", 0, 8)
+    if idx == -1 or idx + 16 > len(payload):
+        return {}
+    cmd = struct.unpack("<H", payload[idx + 12 : idx + 14])[0]
+    smb_cmds = {
+        0x0000: "Negotiate", 0x0001: "Session Setup", 0x0003: "Tree Connect",
+        0x0005: "Create", 0x0006: "Close", 0x0008: "Read", 0x0009: "Write",
+    }
+    return {"smb_version": 2, "smb_command": smb_cmds.get(cmd, f"0x{cmd:04x}")}
+
+
+def _parse_http2_payload(payload: bytes) -> dict[str, Any]:
+    if payload.startswith(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"):
+        return {"http2_preface": True}
+    return {}
+
+
+def _parse_quic_payload(payload: bytes) -> dict[str, Any]:
+    # RFC 9000 Long Header: first bit 1, fixed bit 1 (0xc0), 4-byte version
+    if len(payload) < 7 or (payload[0] & 0xC0) != 0xC0:
+        return {}
+    version = struct.unpack("!I", payload[1:5])[0]
+    if version == 0:
+        return {"quic_type": "Version Negotiation"}
+    dcid_len = payload[5]
+    pos = 6 + dcid_len
+    if pos >= len(payload):
+        return {}
+    scid_len = payload[pos]
+    dcid = payload[6 : 6 + dcid_len].hex()
+    scid = payload[pos + 1 : pos + 1 + scid_len].hex()
+    return {
+        "quic_version": f"0x{version:08x}",
+        "quic_dcid": dcid,
+        "quic_scid": scid,
+    }
+
+
+def _unwrap_vlan_mpls(raw_bytes: bytes, ethertype: int, offset: int) -> tuple[Any, int, dict[str, Any]]:
+    tunnel_meta: dict[str, Any] = {}
+    vlans: list[int] = []
+    pos = offset
+    etype = ethertype
+
+    # Unwrap 802.1Q (0x8100) and QinQ (0x88a8)
+    while etype in (0x8100, 0x88A8) and pos + 4 <= len(raw_bytes):
+        tci, inner_etype = struct.unpack("!HH", raw_bytes[pos : pos + 4])
+        vlans.append(tci & 0x0FFF)
+        pos += 4
+        etype = inner_etype
+    if vlans:
+        tunnel_meta["vlan_ids"] = vlans
+
+    # Unwrap MPLS (0x8847)
+    if etype == 0x8847:
+        labels: list[int] = []
+        while pos + 4 <= len(raw_bytes):
+            entry = struct.unpack("!I", raw_bytes[pos : pos + 4])[0]
+            labels.append((entry >> 12) & 0xFFFFF)
+            pos += 4
+            if entry & 0x0100:  # Bottom of stack
+                break
+        if labels:
+            tunnel_meta["mpls_labels"] = labels
+        inner = raw_bytes[pos:]
+        if inner and (inner[0] >> 4) == 6:
+            return dpkt.ip6.IP6(inner), pos, tunnel_meta
+        return dpkt.ip.IP(inner), pos, tunnel_meta
+
+    inner = raw_bytes[pos:]
+    if etype == dpkt.ethernet.ETH_TYPE_IP:
+        return dpkt.ip.IP(inner), pos, tunnel_meta
+    if etype == dpkt.ethernet.ETH_TYPE_IP6:
+        return dpkt.ip6.IP6(inner), pos, tunnel_meta
+    if etype == dpkt.ethernet.ETH_TYPE_ARP:
+        return dpkt.arp.ARP(inner), pos, tunnel_meta
+    return None, pos, tunnel_meta
+
+
 def _parse_link_layer(raw_bytes: bytes, linktype: int):
     if linktype == 1:
         eth = dpkt.ethernet.Ethernet(raw_bytes)
-        return eth, eth.data, 14
+        if eth.type in (0x8100, 0x88A8, 0x8847):
+            net, off, tmeta = _unwrap_vlan_mpls(raw_bytes, eth.type, 14)
+            return eth, net, off, tmeta
+        return eth, eth.data, 14, {}
     if linktype == 101:
         if raw_bytes and (raw_bytes[0] >> 4) == 6:
-            return None, dpkt.ip6.IP6(raw_bytes), 0
-        return None, dpkt.ip.IP(raw_bytes), 0
+            return None, dpkt.ip6.IP6(raw_bytes), 0, {}
+        return None, dpkt.ip.IP(raw_bytes), 0, {}
     if linktype == 113:
         sll = dpkt.sll.SLL(raw_bytes)
-        return sll, sll.data, 16
+        return sll, sll.data, 16, {}
     eth = dpkt.ethernet.Ethernet(raw_bytes)
-    return eth, eth.data, 14
+    return eth, eth.data, 14, {}
+
+
+def _detect_cleartext_creds(payload: bytes) -> bool:
+    if not payload:
+        return False
+    low = payload[:2048].lower()
+    if b"authorization: basic " in low or b"authorization: bearer " in low:
+        return True
+    if payload.startswith((b"PASS ", b"AUTH PLAIN", b"AUTH LOGIN")):
+        return True
+    if b"-----begin " in low and b"private key-----" in low:
+        return True
+    return False
 
 
 def decode_packet(raw_bytes: bytes, linktype: int = 1) -> dict[str, Any]:
@@ -515,11 +681,34 @@ def decode_packet(raw_bytes: bytes, linktype: int = 1) -> dict[str, Any]:
     app_payload = b""
 
     try:
-        link_obj, network, _ = _parse_link_layer(raw_bytes, linktype)
+        link_obj, network, _, tunnel_meta = _parse_link_layer(raw_bytes, linktype)
+        if tunnel_meta:
+            meta.update(tunnel_meta)
         if isinstance(link_obj, dpkt.ethernet.Ethernet):
             meta["eth_src"] = mac_to_str(link_obj.src)
             meta["eth_dst"] = mac_to_str(link_obj.dst)
             protocol = "ETH"
+
+        # Unwrap GRE tunnel if present
+        if isinstance(network, dpkt.ip.IP) and network.p == 47 and isinstance(network.data, dpkt.gre.GRE):
+            meta["tunnel_type"] = "GRE"
+            gre = network.data
+            if isinstance(gre.data, (dpkt.ip.IP, dpkt.ip6.IP6)):
+                network = gre.data
+            elif isinstance(gre.data, dpkt.ethernet.Ethernet):
+                network = gre.data.data
+
+        # Unwrap VXLAN (UDP port 4789) if present
+        if isinstance(network, (dpkt.ip.IP, dpkt.ip6.IP6)) and isinstance(network.data, dpkt.udp.UDP):
+            u = network.data
+            if 4789 in (u.sport, u.dport) and len(bytes(u.data)) >= 22:
+                vxlan_raw = bytes(u.data)
+                vni = int.from_bytes(vxlan_raw[4:7], "big")
+                meta["tunnel_type"] = "VXLAN"
+                meta["vxlan_vni"] = vni
+                inner_eth = dpkt.ethernet.Ethernet(vxlan_raw[8:])
+                if isinstance(inner_eth.data, (dpkt.ip.IP, dpkt.ip6.IP6)):
+                    network = inner_eth.data
 
         if isinstance(network, dpkt.arp.ARP):
             protocol = "ARP"
@@ -599,6 +788,27 @@ def decode_packet(raw_bytes: bytes, linktype: int = 1) -> dict[str, Any]:
                             protocol = "DNP3"
                             meta.update(dnp_meta)
                             info = f"DNP3 Src={dnp_meta['dnp3_src']} Dst={dnp_meta['dnp3_dst']}"
+                    elif (h2_meta := _parse_http2_payload(app_payload)):
+                        protocol = "HTTP2"
+                        meta.update(h2_meta)
+                        info = "HTTP/2 Connection Preface"
+                    elif 21 in (src_port, dst_port) and (ftp_meta := _parse_ftp_payload(app_payload)):
+                        protocol = "FTP"
+                        meta.update(ftp_meta)
+                        info = f"FTP {ftp_meta.get('ftp_command') or ftp_meta.get('ftp_response')}"
+                    elif {src_port, dst_port} & {25, 587} and (smtp_meta := _parse_smtp_payload(app_payload)):
+                        protocol = "SMTP"
+                        meta.update(smtp_meta)
+                        info = f"SMTP {smtp_meta.get('smtp_command') or smtp_meta.get('smtp_response')}"
+                    elif 445 in (src_port, dst_port) and (smb_meta := _parse_smb2_payload(app_payload)):
+                        protocol = "SMB"
+                        meta.update(smb_meta)
+                        info = f"SMB2 {smb_meta['smb_command']}"
+                    elif (plug_meta := run_dissector_plugins(raw_bytes, src_port, dst_port, app_payload)):
+                        protocol = str(plug_meta.pop("protocol", protocol)).upper()
+                        if "info" in plug_meta:
+                            info = str(plug_meta.pop("info"))
+                        meta.update(plug_meta)
 
             elif isinstance(transport, dpkt.udp.UDP):
                 transport_protocol = "UDP"
@@ -642,6 +852,15 @@ def decode_packet(raw_bytes: bytes, linktype: int = 1) -> dict[str, Any]:
                         protocol = "DNP3"
                         meta.update(dnp_meta)
                         info = f"DNP3 Src={dnp_meta['dnp3_src']} Dst={dnp_meta['dnp3_dst']}"
+                elif {src_port, dst_port} & {443, 8443} and (quic_meta := _parse_quic_payload(app_payload)):
+                    protocol = "QUIC"
+                    meta.update(quic_meta)
+                    info = f"QUIC {quic_meta.get('quic_version', quic_meta.get('quic_type', ''))}".strip()
+                elif (plug_meta := run_dissector_plugins(raw_bytes, src_port, dst_port, app_payload)):
+                    protocol = str(plug_meta.pop("protocol", protocol)).upper()
+                    if "info" in plug_meta:
+                        info = str(plug_meta.pop("info"))
+                    meta.update(plug_meta)
 
             elif isinstance(transport, dpkt.icmp.ICMP):
                 transport_protocol = "ICMP"
@@ -668,6 +887,10 @@ def decode_packet(raw_bytes: bytes, linktype: int = 1) -> dict[str, Any]:
     except (dpkt.dpkt.UnpackError, ValueError, struct.error):
         pass
 
+    if _detect_cleartext_creds(app_payload):
+        meta["has_cleartext_creds"] = True
+    encryption_status = "Encrypted (Metadata Only)" if protocol in ("TLS", "QUIC", "SSH") else "Cleartext"
+    meta["encryption_status"] = encryption_status
     flow_id = compute_flow_id(src_ip, src_port, dst_ip, dst_port, transport_protocol or protocol)
     return {
         "src_ip": src_ip,
@@ -681,6 +904,7 @@ def decode_packet(raw_bytes: bytes, linktype: int = 1) -> dict[str, Any]:
         "tcp_seq": tcp_seq,
         "info": info,
         "flow_id": flow_id,
+        "encryption_status": encryption_status,
         "metadata_json": meta or None,
         "app_payload": app_payload,
     }
@@ -707,7 +931,7 @@ def decode_packet_layers(
     ]
 
     try:
-        link_obj, network, net_offset = _parse_link_layer(raw_bytes, linktype)
+        link_obj, network, net_offset, tunnel_meta = _parse_link_layer(raw_bytes, linktype)
         if isinstance(link_obj, dpkt.ethernet.Ethernet):
             layers.append(
                 {
@@ -720,6 +944,26 @@ def decode_packet_layers(
                         {"key": "Source", "value": mac_to_str(link_obj.src), "offset": 6, "length": 6},
                         {"key": "Type", "value": f"0x{link_obj.type:04x}", "offset": 12, "length": 2},
                     ],
+                }
+            )
+        if tunnel_meta.get("vlan_ids"):
+            layers.append(
+                {
+                    "name": "802.1Q Virtual LAN",
+                    "summary": f"VLAN ID(s): {', '.join(str(v) for v in tunnel_meta['vlan_ids'])}",
+                    "offset": 14,
+                    "length": 4 * len(tunnel_meta["vlan_ids"]),
+                    "fields": [{"key": "VLAN ID", "value": str(v), "offset": 14 + idx * 4, "length": 4} for idx, v in enumerate(tunnel_meta["vlan_ids"])],
+                }
+            )
+        if tunnel_meta.get("mpls_labels"):
+            layers.append(
+                {
+                    "name": "MultiProtocol Label Switching",
+                    "summary": f"Label(s): {', '.join(str(l) for l in tunnel_meta['mpls_labels'])}",
+                    "offset": net_offset - 4 * len(tunnel_meta["mpls_labels"]),
+                    "length": 4 * len(tunnel_meta["mpls_labels"]),
+                    "fields": [{"key": "MPLS Label", "value": str(l), "offset": net_offset - 4, "length": 4} for l in tunnel_meta["mpls_labels"]],
                 }
             )
 
