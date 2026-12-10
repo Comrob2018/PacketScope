@@ -19,8 +19,10 @@ Example:
 import argparse
 from datetime import datetime, timezone
 import gzip
+import json
 import os
 from pathlib import Path
+import platform
 import shlex
 import shutil
 import signal
@@ -158,6 +160,37 @@ def flush_spool(spool_dir: Path, server_url: str, sensor_name: str, api_key: str
     return sent, failed
 
 
+def send_heartbeat(
+    server_url: str,
+    sensor_name: str,
+    interface: str,
+    tool: str,
+    spool_pending: int,
+    api_key: str | None = None,
+) -> None:
+    url = f"{server_url.rstrip('/')}/api/live/sensor/heartbeat"
+    payload = json.dumps(
+        {
+            "sensor_name": sensor_name,
+            "hostname": socket.gethostname(),
+            "os_name": platform.system(),
+            "interface": interface,
+            "tool": tool,
+            "spool_pending": spool_pending,
+        }
+    ).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["X-Sensor-Key"] = api_key
+    req = urllib.request.Request(url, data=payload, method="POST", headers=headers)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=5):
+            pass
+    except Exception:
+        pass
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="PacketScope Remote Sensor Agent")
     parser.add_argument("--server", required=True, help="PacketScope server URL (e.g. http://10.0.0.5:8000)")
@@ -204,6 +237,7 @@ def main() -> int:
             out_path.unlink(missing_ok=True)
 
         sent, failed = flush_spool(spool_dir, args.server, args.sensor_name, api_key=args.api_key)
+        send_heartbeat(args.server, args.sensor_name, args.interface, kind, failed, api_key=args.api_key)
         if sent or failed:
             print(f"[sensor] Spool flush: sent={sent}, pending={failed}")
 
