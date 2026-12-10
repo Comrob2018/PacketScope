@@ -2387,7 +2387,7 @@ function initEvents() {
     tctx.drawImage(canvas, 0, 0);
     const a = document.createElement("a");
     a.href = tmp.toDataURL("image/png");
-    a.download = "packetscope_network_map.png";
+    a.download = "wirechisel_network_map.png";
     a.click();
   });
   $("mapExportJsonBtn").addEventListener("click", () => { window.location.href = mapExportUrl("json"); });
@@ -2444,6 +2444,12 @@ function initEvents() {
     });
     $("caseRuleNameInput").value = "";
     $("caseRuleTagInput").value = "";
+    loadCases();
+  });
+
+  $("loadDefaultPlaybooksBtn").addEventListener("click", async () => {
+    const res = await api("/api/intel/starter-pack", { method: "POST" });
+    $("caseAutoStatus").textContent = `Loaded +${res.playbooks_added} default playbook(s) (+${res.rules_added} intel rules).`;
     loadCases();
   });
 
