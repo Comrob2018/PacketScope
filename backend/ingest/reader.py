@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import gzip
 import struct
 from typing import Iterator, Optional
 
@@ -24,8 +25,14 @@ class RawPacketRecord:
     interface_name: Optional[str] = None
 
 
+def _open_capture_file(path: str):
+    if path.lower().endswith(".gz"):
+        return gzip.open(path, "rb")
+    return open(path, "rb")
+
+
 def detect_format(path: str) -> str:
-    with open(path, "rb") as f:
+    with _open_capture_file(path) as f:
         magic = f.read(4)
     if magic in PCAP_MAGICS:
         return "pcap"
@@ -35,13 +42,13 @@ def detect_format(path: str) -> str:
 
 
 def read_raw_packet(file_path: str, raw_offset: int, raw_length: int) -> bytes:
-    with open(file_path, "rb") as f:
+    with _open_capture_file(file_path) as f:
         f.seek(raw_offset)
         return f.read(raw_length)
 
 
 def _iter_pcap(path: str) -> Iterator[RawPacketRecord]:
-    with open(path, "rb") as f:
+    with _open_capture_file(path) as f:
         header = f.read(24)
         if len(header) < 24:
             raise ValueError("Truncated PCAP global header")
@@ -96,7 +103,7 @@ def _iter_pcapng(path: str) -> Iterator[RawPacketRecord]:
     endian = "<"
     index = 0
 
-    with open(path, "rb") as f:
+    with _open_capture_file(path) as f:
         while True:
             blk_hdr = f.read(8)
             if len(blk_hdr) < 8:
