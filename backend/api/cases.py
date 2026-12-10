@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session as DbSession
 from backend.database import get_db
 from backend.filters.lexer import FilterSyntaxError
 from backend.filters.parser import parse_display_filter
-from backend.models import Capture, Case, CaseItem, CaseRule, Packet, SavedHunt, Session
+from backend.models import Capture, Case, CaseItem, CaseRule, Packet, SavedHunt, Session, WebhookConfig
 
 cases_router = APIRouter(prefix="/api/cases", tags=["cases"])
 hunts_router = APIRouter(prefix="/api/hunts", tags=["hunts"])
@@ -19,7 +19,10 @@ MITRE_TAG_MAP = {
     "metasploit-port": "T1219 - Remote Access Software (Port 4444)",
     "high-entropy-dns": "T1071.004 - DNS Tunneling",
     "cleartext-http": "T1040 - Network Sniffing (Cleartext HTTP)",
+    "cleartext-creds": "T1552 - Unsecured Credentials",
     "non-standard-port": "T1571 - Non-Standard Port",
+    "self-signed-cert": "T1587.003 - Digital Certificates (Self-Signed)",
+    "expired-cert": "T1587.003 - Digital Certificates (Expired)",
 }
 
 AUTO_TRIAGE_TAGS = {
@@ -52,16 +55,22 @@ def auto_triage_capture(db: DbSession, capture_id: int) -> list[dict]:
     created_cases: list[dict] = []
     claimed_session_ids: set[int] = set()
 
-    # 1. Evaluate custom CaseRule playbooks
+    # 1. Evaluate custom CaseRule playbooks (supports comma-separated compound tags)
     for rule in rules:
+        req_tags = {t.strip() for t in rule.match_tag.split(",") if t.strip()}
+        if not req_tags:
+            continue
         matched = [
             s
             for s in sessions
-            if rule.match_tag in (s.metadata_json or {}).get("tags", [])
+            if req_tags.issubset(set((s.metadata_json or {}).get("tags", [])))
         ]
         if not matched:
             continue
         first_s = matched[0]
+        if rule.auto_legal_hold and not cap.legal_hold:
+            cap.legal_hold = True
+            db.commit()
         title = (
             rule.case_title_template.replace("{tag}", rule.match_tag)
             .replace("{dst_ip}", first_s.dst_ip or "-")
@@ -103,6 +112,13 @@ def auto_triage_capture(db: DbSession, capture_id: int) -> list[dict]:
             )
             added_cnt += 1
         db.commit()
+        if rule.notify_webhook and added_cnt > 0:
+            import httpx
+            for wh in db.query(WebhookConfig).filter(WebhookConfig.enabled.is_(True)).all():
+                try:
+                    httpx.post(wh.url, json={"event": "case_playbook", "case_id": case_row.id, "title": case_row.title, "rule": rule.name, "severity": rule.severity}, timeout=2.0)
+                except Exception:
+                    pass
         created_cases.append({"case_id": case_row.id, "title": case_row.title, "items_added": added_cnt, "rule": rule.name})
 
     # 2. Default auto-triage for remaining high-severity sessions
@@ -179,6 +195,8 @@ class CaseRuleIn(BaseModel):
     match_tag: str
     severity: str = "high"
     case_title_template: str = "Playbook Alert: {tag} ({dst_ip})"
+    auto_legal_hold: bool = False
+    notify_webhook: bool = False
     enabled: bool = True
 
 
@@ -200,6 +218,8 @@ def list_case_rules(db: DbSession = Depends(get_db)):
             "match_tag": r.match_tag,
             "severity": r.severity,
             "case_title_template": r.case_title_template,
+            "auto_legal_hold": r.auto_legal_hold,
+            "notify_webhook": r.notify_webhook,
             "enabled": r.enabled,
         }
         for r in rows
@@ -213,6 +233,8 @@ def create_case_rule(item: CaseRuleIn, db: DbSession = Depends(get_db)):
         match_tag=item.match_tag.strip(),
         severity=item.severity,
         case_title_template=item.case_title_template.strip(),
+        auto_legal_hold=item.auto_legal_hold,
+        notify_webhook=item.notify_webhook,
         enabled=item.enabled,
     )
     db.add(row)
@@ -224,6 +246,8 @@ def create_case_rule(item: CaseRuleIn, db: DbSession = Depends(get_db)):
         "match_tag": row.match_tag,
         "severity": row.severity,
         "case_title_template": row.case_title_template,
+        "auto_legal_hold": row.auto_legal_hold,
+        "notify_webhook": row.notify_webhook,
         "enabled": row.enabled,
     }
 
