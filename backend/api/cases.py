@@ -475,7 +475,7 @@ def export_case_report(case_id: int, db: DbSession = Depends(get_db)):
 
     detail = get_case_detail(case_id, db)
     lines = [
-        f"# PacketScope Incident Report: {detail['title']}",
+        f"# WireChisel Incident Report: {detail['title']}",
         "",
         f"- **Case ID**: {detail['id']}",
         f"- **Severity**: {detail['severity'].upper()}",
