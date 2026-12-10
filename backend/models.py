@@ -28,6 +28,7 @@ class Capture(Base):
     file_path = Column(String(1024), nullable=False)
     file_size = Column(Integer, nullable=False, default=0)
     file_format = Column(String(16), nullable=False, default="pcap")
+    file_sha256 = Column(String(64), nullable=True)
     start_time = Column(DateTime(timezone=True), nullable=True)
     end_time = Column(DateTime(timezone=True), nullable=True)
     packet_count = Column(Integer, nullable=False, default=0)
@@ -36,6 +37,9 @@ class Capture(Base):
     session_count = Column(Integer, nullable=False, default=0)
     linktype = Column(Integer, nullable=False, default=1)
     interface = Column(String(128), nullable=True)
+    sensor_name = Column(String(128), nullable=True)
+    legal_hold = Column(Boolean, nullable=False, default=False)
+    keylog_path = Column(String(1024), nullable=True)
     status = Column(String(32), nullable=False, default="pending")
     error_message = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
@@ -147,4 +151,123 @@ class AnalystNote(Base):
     target_id = Column(Integer, nullable=False, index=True)
     note = Column(Text, nullable=False, default="")
     bookmarked = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
+class WebhookConfig(Base):
+    __tablename__ = "webhook_configs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    url = Column(String(1024), nullable=False)
+    events = Column(String(256), nullable=False, default="ioc-match,metasploit-port,ics-write,beaconing-suspect")
+    enabled = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
+class MapNodeMeta(Base):
+    __tablename__ = "map_node_meta"
+
+    id = Column(Integer, primary_key=True, index=True)
+    ip = Column(String(64), nullable=False, unique=True, index=True)
+    custom_label = Column(String(128), nullable=True)
+    role_override = Column(String(32), nullable=True)
+    x = Column(Float, nullable=True)
+    y = Column(Float, nullable=True)
+    pinned = Column(Boolean, nullable=False, default=False)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
+class MapZoneMeta(Base):
+    __tablename__ = "map_zone_meta"
+
+    id = Column(Integer, primary_key=True, index=True)
+    zone_id = Column(String(128), nullable=False, unique=True, index=True)
+    custom_label = Column(String(128), nullable=True)
+    x = Column(Float, nullable=True)
+    y = Column(Float, nullable=True)
+    pinned = Column(Boolean, nullable=False, default=False)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
+class Case(Base):
+    __tablename__ = "cases"
+
+    id = Column(Integer, primary_key=True, index=True)
+    title = Column(String(255), nullable=False)
+    description = Column(Text, nullable=False, default="")
+    severity = Column(String(32), nullable=False, default="medium")
+    status = Column(String(32), nullable=False, default="open")
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+    items = relationship("CaseItem", back_populates="case", cascade="all, delete-orphan")
+
+
+class CaseItem(Base):
+    __tablename__ = "case_items"
+
+    id = Column(Integer, primary_key=True, index=True)
+    case_id = Column(Integer, ForeignKey("cases.id", ondelete="CASCADE"), nullable=False, index=True)
+    item_type = Column(String(32), nullable=False)  # packet, session
+    item_id = Column(Integer, nullable=False)
+    note = Column(Text, nullable=False, default="")
+    mitre_technique = Column(String(128), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+    case = relationship("Case", back_populates="items")
+
+
+class SavedHunt(Base):
+    __tablename__ = "saved_hunts"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(128), nullable=False, unique=True)
+    target = Column(String(32), nullable=False, default="packets")  # packets, sessions
+    query = Column(Text, nullable=False)
+    description = Column(Text, nullable=False, default="")
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
+class SensorHeartbeat(Base):
+    __tablename__ = "sensor_heartbeats"
+
+    id = Column(Integer, primary_key=True, index=True)
+    sensor_name = Column(String(128), nullable=False, unique=True, index=True)
+    hostname = Column(String(255), nullable=False, default="")
+    os_name = Column(String(64), nullable=False, default="")
+    interface = Column(String(128), nullable=False, default="")
+    tool = Column(String(32), nullable=False, default="")
+    spool_pending = Column(Integer, nullable=False, default=0)
+    last_seen = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
+class CaseRule(Base):
+    __tablename__ = "case_rules"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(128), nullable=False, unique=True)
+    match_tag = Column(String(128), nullable=False)  # e.g. ics-write, metasploit-port, beaconing-suspect
+    severity = Column(String(32), nullable=False, default="high")
+    case_title_template = Column(String(255), nullable=False, default="Playbook Alert: {tag} ({dst_ip})")
+    enabled = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
+class UserAccount(Base):
+    __tablename__ = "user_accounts"
+
+    id = Column(Integer, primary_key=True, index=True)
+    username = Column(String(64), nullable=False, unique=True, index=True)
+    password_hash = Column(String(256), nullable=False)
+    role = Column(String(32), nullable=False, default="analyst")  # admin, analyst, readonly
+    created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    username = Column(String(64), nullable=False, default="anonymous")
+    action = Column(String(64), nullable=False, index=True)
+    resource = Column(String(256), nullable=False, default="")
+    detail = Column(Text, nullable=False, default="")
     created_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow)
