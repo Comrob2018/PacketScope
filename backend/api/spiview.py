@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import String, cast, or_
 from sqlalchemy.orm import Session as DbSession
 
+from backend.api.sessions import apply_session_search
 from backend.database import get_db
 from backend.models import Session
 
@@ -27,18 +28,7 @@ def get_spiview(
         query = query.filter(Session.last_seen >= start_time)
     if end_time:
         query = query.filter(Session.first_seen <= end_time)
-    if q and q.strip():
-        term = f"%{q.strip()}%"
-        query = query.filter(
-            or_(
-                Session.src_ip.ilike(term),
-                Session.dst_ip.ilike(term),
-                Session.service.ilike(term),
-                Session.protocol.ilike(term),
-                Session.flow_id.ilike(term),
-                cast(Session.metadata_json, String).ilike(term),
-            )
-        )
+    query = apply_session_search(query, q)
 
     sessions = query.all()
     fields: dict[str, Counter[str]] = {
@@ -102,18 +92,7 @@ def get_spigraph(
         query = query.filter(Session.last_seen >= start_time)
     if end_time:
         query = query.filter(Session.first_seen <= end_time)
-    if q and q.strip():
-        term = f"%{q.strip()}%"
-        query = query.filter(
-            or_(
-                Session.src_ip.ilike(term),
-                Session.dst_ip.ilike(term),
-                Session.service.ilike(term),
-                Session.protocol.ilike(term),
-                Session.flow_id.ilike(term),
-                cast(Session.metadata_json, String).ilike(term),
-            )
-        )
+    query = apply_session_search(query, q)
 
     sessions = query.all()
     if not sessions:
