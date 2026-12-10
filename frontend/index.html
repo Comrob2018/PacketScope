@@ -452,18 +452,20 @@
         <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
           <strong style="font-size:12px;">Case Playbooks (Auto-Rules):</strong>
           <input type="text" id="caseRuleNameInput" placeholder="Rule name" style="width:120px;" />
-          <input type="text" id="caseRuleTagInput" placeholder="Match tag (e.g. ics-write)" style="width:160px;" />
+          <input type="text" id="caseRuleTagInput" placeholder="Tags (e.g. ics-ot,external-src)" style="width:175px;" title="Comma-separated tags (all must match)" />
           <select id="caseRuleSevSelect">
             <option value="medium">Medium</option>
             <option value="high" selected>High</option>
             <option value="critical">Critical</option>
           </select>
           <input type="text" id="caseRuleTplInput" value="Playbook Alert: {tag} ({dst_ip})" placeholder="Title template" style="flex:1;" />
+          <label style="font-size:11px; display:inline-flex; align-items:center; gap:3px;" title="Automatically place matching capture under Legal Hold"><input type="checkbox" id="caseRuleLegalHold" /> Legal Hold</label>
+          <label style="font-size:11px; display:inline-flex; align-items:center; gap:3px;" title="Send webhook alert when this playbook triggers"><input type="checkbox" id="caseRuleWebhook" /> Webhook</label>
           <button class="btn btn-sm btn-accent" id="addCaseRuleBtn" title="Save automated case creation playbook rule">Add Playbook</button>
         </div>
         <div class="table-scroll">
           <table class="data-table">
-            <thead><tr><th>Name</th><th>Match Tag</th><th>Severity</th><th>Title Template</th><th>Action</th></tr></thead>
+            <thead><tr><th>Name</th><th>Match Tag(s)</th><th>Severity</th><th>Title Template</th><th>Actions</th><th>Delete</th></tr></thead>
             <tbody id="caseRulesTableBody"></tbody>
           </table>
         </div>
