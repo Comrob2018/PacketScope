@@ -92,7 +92,7 @@ class _Parser:
     def parse_not(self) -> ColumnElement[bool]:
         if self.peek().type == "NOT":
             self.consume("NOT")
-            return not_(self.parse_not())
+            return not_(func.coalesce(self.parse_not(), 0))
         return self.parse_primary()
 
     def parse_primary(self) -> ColumnElement[bool]:
@@ -127,7 +127,7 @@ class _Parser:
 
         if field_name in PROTOCOL_KEYWORDS:
             proto = PROTOCOL_KEYWORDS[field_name]
-            return or_(Packet.protocol == proto, Packet.transport_protocol == proto)
+            return or_(Packet.protocol == proto, func.coalesce(Packet.transport_protocol, "") == proto)
 
         if field_name in JSON_FIELDS:
             json_path = JSON_FIELDS[field_name]
