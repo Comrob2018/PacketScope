@@ -1,6 +1,6 @@
-# <img src="./frontend/favicon.svg" alt="PacketScope Logo" width="38"/> PacketScope v1.0.0
+# <img src="./frontend/favicon.svg" alt="WireChisel Logo" width="38"/> WireChisel v1.0.0
 
-Python-based network packet analysis, session search, and threat-hunting platform combining **Wireshark-style deep packet inspection** with **Arkime-style timelines, SPIView, JA3 fingerprinting, HTTP file carving, and connection graphing**.
+Python-based network packet analysis, session search, and DFIR threat-hunting platform combining deep packet inspection with interactive timelines, metadata trends, connection graphing, and remote sensor deployment.
 
 ---
 
@@ -9,7 +9,7 @@ Python-based network packet analysis, session search, and threat-hunting platfor
 ### Packet Ingestion & Dissection
 - **PCAP, PCAP-NG & Gzip Support**: Binary reader supporting little/big-endian microsecond & nanosecond PCAP, PCAP-NG (`SHB`, `IDB`, `EPB`, `SPB`), and transparent `.pcap.gz`/`.pcapng.gz` decompression, preserving `linktype` (Ethernet, Raw IP, Linux SLL).
 - **Encapsulation Unwrapping**: Decapsulates **802.1Q / QinQ VLANs**, **MPLS**, **GRE**, and **VXLAN** tunnels.
-- **On-Demand Raw Byte Access & Storage**: Metadata is indexed in SQLite (WAL mode) or **PostgreSQL** (`PACKETSCOPE_DATABASE_URL`), while raw packet bytes remain in the original capture file and are fetched via `raw_offset` and `raw_length`.
+- **On-Demand Raw Byte Access & Storage**: Metadata is indexed in SQLite (WAL mode) or **PostgreSQL** (`WIRECHISEL_DATABASE_URL`), while raw packet bytes remain in the original capture file and are fetched via `raw_offset` and `raw_length`.
 - **Background Ingestion**: Supports async background ingestion with live packet progress polling.
 - **Protocol Coverage & Plugins**: Ethernet II, ARP, IPv4, IPv6, ICMP, ICMPv6, TCP, UDP, DNS, DHCP, HTTP/1.1, HTTP/2, QUIC, TLS (`ClientHello` SNI/ALPN, `ServerHello` cipher/ALPN, X.509 certificate subject/issuer/SANs), SSH, NTP, FTP, SMTP, SMB2, deep ICS/OT dissectors (**Modbus/TCP**, **S7comm**, **DNP3**, **BACnet/IP**), plus auto-loaded custom Python dissectors in `data/plugins/`.
 - **3-Pane Packet Inspector**: Paginated packet list, expandable protocol layer tree with **click-to-highlight byte ranges**, synchronized Hex & ASCII dump, **analyst notes & bookmarks**, instant hover tooltips, and keyboard navigation (`Ctrl+K` to focus filter, `ArrowUp`/`ArrowDown` to step rows).
@@ -29,12 +29,14 @@ Python-based network packet analysis, session search, and threat-hunting platfor
   - `ioc-match` and `rule:<name>` (IOC Watchlist & Signature Rules hits)
 - **IOC Watchlist, Rules, Starter Pack, STIX 2.1 & Webhooks (`Intel / Rules` Tab)**: Manage IP/Domain/JA3/SHA-256 watchlists and `contains` / `regex` / `hex` payload signature rules, load the one-click **Starter Threat-Hunting Pack**, export **STIX 2.1** bundles, configure outbound **webhooks**, and import **Suricata EVE JSON / Zeek** logs.
 - **Capture-Wide Carved HTTP Artifacts**: View all extracted HTTP bodies across a capture in **Intel / Rules** (with MIME type, size, SHA-256, and download links).
-- **Optional Users, RBAC & Audit Log**: Enable `PACKETSCOPE_AUTH_ENABLED=true` for PBKDF2 password auth, signed session tokens (`admin`, `analyst`, `readonly` roles), and an **Audit Log** in **Captures**.
+- **Optional Users, RBAC & Audit Log**: Enable `WIRECHISEL_AUTH_ENABLED=true` for PBKDF2 password auth, signed session tokens (`admin`, `analyst`, `readonly` roles), and an **Audit Log** in **Captures**.
 - **Investigation Cases, Playbooks & MITRE ATT&CK (`Cases` Tab)**: Group packets and sessions into cases, auto-map session tags to **MITRE ATT&CK / ATT&CK for ICS** techniques, run one-click **Auto-Triage Capture** or **Auto-Case on Ingest**, define custom **Case Playbooks** (`CaseRule`), **Promote to Case** from any hunt, and export enriched **Markdown Incident Reports** (including carved artifact hashes and Mermaid topology).
 - **Saved Hunt Queries**: Save and reuse named packet and session hunt filters in SQLite.
 - **Community ID & Encrypted Traffic**: Computes standard **Community ID (`1:...`)** flow correlation hashes, tracks `encryption_status` (`Encrypted (Metadata Only)` vs. `Cleartext`), and supports attaching an `SSLKEYLOGFILE` per capture.
 - **Sequence-Aware TCP Stream Reassembly & Redaction**: Reorders TCP segments by 32-bit sequence number, deduplicates/trims retransmissions, detects sequence gaps, and supports toggleable **PII redaction** (`email` / `Bearer` token masking).
-- **HTTP File Carving & Hashing**: Extracts HTTP request/response bodies (supporting `Content-Length` and `Transfer-Encoding: chunked`), computes **SHA-256** and **MD5** hashes, and provides direct artifact downloads.
+- **HTTP File Carving, Magic-Byte & Entropy Analysis**: Extracts HTTP request/response bodies (supporting `Content-Length` and `Transfer-Encoding: chunked`), computes **SHA-256** and **MD5** hashes, detects magic bytes (`PE/EXE`, `ELF`, `PDF`, `ZIP/Office`, `PNG`, `GZIP`), flags **`TYPE MISMATCH`** on disguised executables/archives, and calculates Shannon entropy.
+- **Cleartext Credential Harvester & Strings Extractor**: Detects HTTP Basic Auth, Bearer tokens, FTP `USER`/`PASS`, SMTP `AUTH`, and PEM private key headers (`cleartext-creds` tag), with in-browser **Strings** (URLs/IPs) and **Creds** inspection inside Session Inspector.
+- **Chain of Custody & Forensic Timeline**: Computes capture **SHA-256** on upload with one-click **Verify** integrity checks (`GET /api/captures/{id}/verify`), and builds a unified chronological **Forensic Timeline** per Case (embedded in Markdown reports).
 - **Exports (PCAP, CSV, JSONL)**: Export filtered packets or sessions as `.pcap`, `.csv`, or `.jsonl`.
 
 ### Arkime-Style Exploration & Capture Management
@@ -64,7 +66,7 @@ cd pcap_viewer
 docker compose up -d --build
 ```
 
-Set `PACKETSCOPE_SENSOR_KEY` in your environment to require `X-Sensor-Key` authentication on remote sensor uploads and heartbeats, `PACKETSCOPE_AUTH_ENABLED=true` for RBAC login/audit enforcement, and `PACKETSCOPE_DATABASE_URL` to use PostgreSQL instead of SQLite.
+Set `WIRECHISEL_SENSOR_KEY` in your environment to require `X-Sensor-Key` authentication on remote sensor uploads and heartbeats, `WIRECHISEL_AUTH_ENABLED=true` for RBAC login/audit enforcement, and `WIRECHISEL_DATABASE_URL` to use PostgreSQL instead of SQLite.
 
 ### Running Tests
 
@@ -75,10 +77,10 @@ python -m pytest -v
 
 ### Remote Sensor Agent
 
-Deploy `sensor/packetscope_sensor.py` (Python 3.10+ stdlib only, zero pip dependencies) on Linux, macOS, or Windows hosts to capture rolling chunks with `tcpdump`, `dumpcap`, or `tshark` and ship them to PacketScope:
+Deploy `sensor/wirechisel_sensor.py` (Python 3.10+ stdlib only, zero pip dependencies) on Linux, macOS, or Windows hosts to capture rolling chunks with `tcpdump`, `dumpcap`, or `tshark` and ship them to WireChisel:
 
 ```bash
-python sensor/packetscope_sensor.py \
+python sensor/wirechisel_sensor.py \
   --server http://10.0.0.5:8000 \
   --interface eth0 \
   --interval 30 \
@@ -88,7 +90,7 @@ python sensor/packetscope_sensor.py \
 
 Options:
 - `--sensor-name`: Custom sensor label (defaults to hostname; shown as a badge in **Captures**).
-- `--spool-dir`: Local spool directory for backpressure resilience if the server is offline (default `./packetscope_spool`).
+- `--spool-dir`: Local spool directory for backpressure resilience if the server is offline (default `./wirechisel_spool`).
 - `--tool`: Force `tcpdump`, `dumpcap`, or `tshark`.
 - `--snaplen`: Capture snap length in bytes (`0` = full packet).
 - `--once`: Run a single capture & upload cycle and exit.
