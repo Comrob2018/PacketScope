@@ -294,7 +294,7 @@ def test_live_capture_command_builders(tmp_path):
 
 
 def test_remote_sensor_upload_and_script(sample_pcap, tmp_path):
-    from sensor.packetscope_sensor import build_capture_command, compress_file
+    from sensor.wirechisel_sensor import build_capture_command, compress_file
 
     cmd = build_capture_command("/usr/sbin/tcpdump", "tcpdump", "eth0", 30, tmp_path / "c.pcap", "not port 8000", 256)
     assert cmd[:6] == ["/usr/sbin/tcpdump", "-i", "eth0", "-G", "30", "-W"]
@@ -396,7 +396,7 @@ def test_diff_cases_hunts_and_sensor_auth(sample_pcap, tmp_path):
 
         rep = client.get(f"/api/cases/{case['id']}/report")
         assert rep.status_code == 200
-        assert "# PacketScope Incident Report: MSF Hunt" in rep.text
+        assert "# WireChisel Incident Report: MSF Hunt" in rep.text
         assert "T1219" in rep.text
 
         # Saved Hunts
@@ -421,7 +421,7 @@ def test_diff_cases_hunts_and_sensor_auth(sample_pcap, tmp_path):
 def test_sensor_deploy_and_heartbeat():
     with TestClient(app) as client:
         sc = client.get("/api/live/sensor/script")
-        assert sc.status_code == 200 and "PacketScope Remote Sensor Agent" in sc.text
+        assert sc.status_code == 200 and "WireChisel Remote Sensor Agent" in sc.text
 
         sh = client.get("/api/live/sensor/installer?os=linux&server_url=http://10.0.0.5:8000&sensor_name=dmz-1&interface=eth0&interval=15")
         assert sh.status_code == 200 and "systemd" in sh.text and "dmz-1" in sh.text
