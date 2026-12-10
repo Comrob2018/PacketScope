@@ -540,6 +540,14 @@ def test_starter_pack_capture_artifacts_tls_cert_and_auth_rbac(sample_pcap, tmp_
         assert "self-signed-cert" in cert_sess["metadata_json"]["tags"]
         assert "expired-cert" in cert_sess["metadata_json"]["tags"]
 
+        # Compound tag playbook (ics-ot,external-src) + auto_legal_hold
+        ext_ot_pcap = write_pcap(tmp_path / "ext_ot.pcap", [(1700000800.0, _ipv4_tcp("1.1.1.1", "10.0.50.20", 53000, 502, dpkt.tcp.TH_SYN, 1, 0))])
+        with open(ext_ot_pcap, "rb") as f:
+            c_ext_ot = client.post("/api/captures", files={"file": ("ext_ot.pcap", f, "application/octet-stream")}).json()
+        triage = client.post(f"/api/cases/auto-triage/{c_ext_ot['id']}").json()
+        assert any(c["rule"] == "External Access to OT Asset" for c in triage["cases_created"])
+        assert client.get(f"/api/captures/{c_ext_ot['id']}").json()["legal_hold"] is True
+
         # Auth + RBAC + Audit Log
         assert client.post("/api/auth/setup", json={"username": "admin1", "password": "pw"}).status_code == 201
         prev_auth = app_config.AUTH_ENABLED
