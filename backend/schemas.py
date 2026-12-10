@@ -10,6 +10,7 @@ class CaptureOut(BaseModel):
     filename: str
     file_size: int
     file_format: str
+    file_sha256: Optional[str] = None
     start_time: Optional[datetime] = None
     end_time: Optional[datetime] = None
     packet_count: int
@@ -18,6 +19,9 @@ class CaptureOut(BaseModel):
     session_count: int
     linktype: int = 1
     interface: Optional[str] = None
+    sensor_name: Optional[str] = None
+    legal_hold: bool = False
+    keylog_path: Optional[str] = None
     status: str
     error_message: Optional[str] = None
     created_at: datetime
