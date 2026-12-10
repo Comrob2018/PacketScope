@@ -7,11 +7,12 @@ Python-based network packet analysis, session search, and threat-hunting platfor
 ## Features
 
 ### Packet Ingestion & Dissection
-- **PCAP & PCAP-NG Support**: Binary reader supporting little/big-endian microsecond & nanosecond PCAP and PCAP-NG (`SHB`, `IDB` with `if_tsresol`/`if_name`, `EPB`, `SPB`), preserving `linktype` (Ethernet, Raw IP, Linux SLL).
-- **On-Demand Raw Byte Access**: Metadata is indexed in SQLite (WAL mode) while raw packet bytes remain in the original capture file, fetched via `raw_offset` and `raw_length`.
+- **PCAP, PCAP-NG & Gzip Support**: Binary reader supporting little/big-endian microsecond & nanosecond PCAP, PCAP-NG (`SHB`, `IDB`, `EPB`, `SPB`), and transparent `.pcap.gz`/`.pcapng.gz` decompression, preserving `linktype` (Ethernet, Raw IP, Linux SLL).
+- **Encapsulation Unwrapping**: Decapsulates **802.1Q / QinQ VLANs**, **MPLS**, **GRE**, and **VXLAN** tunnels.
+- **On-Demand Raw Byte Access & Storage**: Metadata is indexed in SQLite (WAL mode) or **PostgreSQL** (`PACKETSCOPE_DATABASE_URL`), while raw packet bytes remain in the original capture file and are fetched via `raw_offset` and `raw_length`.
 - **Background Ingestion**: Supports async background ingestion with live packet progress polling.
-- **Protocol Coverage**: Ethernet II, ARP, IPv4, IPv6, ICMP, ICMPv6, TCP, UDP, DNS, HTTP, TLS (`ClientHello` SNI/ALPN, `ServerHello` cipher/ALPN, X.509 certificate subject/issuer/SANs), SSH banners, NTP, DHCP, plus deep ICS/OT dissectors for **Modbus/TCP**, **S7comm**, **DNP3**, and **BACnet/IP**.
-- **3-Pane Packet Inspector**: Paginated packet list, expandable protocol layer tree with **click-to-highlight byte ranges**, synchronized Hex & ASCII dump, **analyst notes & bookmarks**, and keyboard navigation (`Ctrl+K` to focus filter, `ArrowUp`/`ArrowDown` to step rows).
+- **Protocol Coverage & Plugins**: Ethernet II, ARP, IPv4, IPv6, ICMP, ICMPv6, TCP, UDP, DNS, DHCP, HTTP/1.1, HTTP/2, QUIC, TLS (`ClientHello` SNI/ALPN, `ServerHello` cipher/ALPN, X.509 certificate subject/issuer/SANs), SSH, NTP, FTP, SMTP, SMB2, deep ICS/OT dissectors (**Modbus/TCP**, **S7comm**, **DNP3**, **BACnet/IP**), plus auto-loaded custom Python dissectors in `data/plugins/`.
+- **3-Pane Packet Inspector**: Paginated packet list, expandable protocol layer tree with **click-to-highlight byte ranges**, synchronized Hex & ASCII dump, **analyst notes & bookmarks**, instant hover tooltips, and keyboard navigation (`Ctrl+K` to focus filter, `ArrowUp`/`ArrowDown` to step rows).
 
 ### Security & Threat Hunting
 - **JA3 / JA3S TLS Fingerprinting**: Computes MD5 JA3 and JA3S hashes from TLS handshakes (filtering GREASE values).
@@ -24,18 +25,25 @@ Python-based network packet analysis, session search, and threat-hunting platfor
   - `exfil-suspect` (asymmetric high-volume outbound transfers to external IPs)
   - `ics-ot` (Siemens S7 `102`, Modbus `502`, Red Lion Crimson `789`, Niagara Fox `1911`, EtherNet/IP `2222`/`44818`, IEC 60870-5-104 `2404`, OPC UA `4840`, GE SRTP `18245`, DNP3 `20000`, BACnet `47808`) and `ics-write` (Modbus/S7 write/control commands)
   - `metasploit-port` (port `4444` alert tag)
+  - `self-signed-cert` and `expired-cert` (TLS X.509 certificate anomaly detection)
   - `ioc-match` and `rule:<name>` (IOC Watchlist & Signature Rules hits)
-- **IOC Watchlist & Signature Rules (`Intel / Rules` Tab)**: Manage IP/Domain/JA3/SHA-256 watchlists and `contains` / `regex` / `hex` payload signature rules, and scan captures on demand.
-- **Sequence-Aware TCP Stream Reassembly**: Reorders TCP segments by 32-bit sequence number, deduplicates/trims retransmissions, and detects sequence gaps.
+- **IOC Watchlist, Rules, Starter Pack, STIX 2.1 & Webhooks (`Intel / Rules` Tab)**: Manage IP/Domain/JA3/SHA-256 watchlists and `contains` / `regex` / `hex` payload signature rules, load the one-click **Starter Threat-Hunting Pack**, export **STIX 2.1** bundles, configure outbound **webhooks**, and import **Suricata EVE JSON / Zeek** logs.
+- **Capture-Wide Carved HTTP Artifacts**: View all extracted HTTP bodies across a capture in **Intel / Rules** (with MIME type, size, SHA-256, and download links).
+- **Optional Users, RBAC & Audit Log**: Enable `PACKETSCOPE_AUTH_ENABLED=true` for PBKDF2 password auth, signed session tokens (`admin`, `analyst`, `readonly` roles), and an **Audit Log** in **Captures**.
+- **Investigation Cases, Playbooks & MITRE ATT&CK (`Cases` Tab)**: Group packets and sessions into cases, auto-map session tags to **MITRE ATT&CK / ATT&CK for ICS** techniques, run one-click **Auto-Triage Capture** or **Auto-Case on Ingest**, define custom **Case Playbooks** (`CaseRule`), **Promote to Case** from any hunt, and export enriched **Markdown Incident Reports** (including carved artifact hashes and Mermaid topology).
+- **Saved Hunt Queries**: Save and reuse named packet and session hunt filters in SQLite.
+- **Community ID & Encrypted Traffic**: Computes standard **Community ID (`1:...`)** flow correlation hashes, tracks `encryption_status` (`Encrypted (Metadata Only)` vs. `Cleartext`), and supports attaching an `SSLKEYLOGFILE` per capture.
+- **Sequence-Aware TCP Stream Reassembly & Redaction**: Reorders TCP segments by 32-bit sequence number, deduplicates/trims retransmissions, detects sequence gaps, and supports toggleable **PII redaction** (`email` / `Bearer` token masking).
 - **HTTP File Carving & Hashing**: Extracts HTTP request/response bodies (supporting `Content-Length` and `Transfer-Encoding: chunked`), computes **SHA-256** and **MD5** hashes, and provides direct artifact downloads.
-- **PCAP Export**: Export filtered packet sets or individual sessions back out as `.pcap` files.
+- **Exports (PCAP, CSV, JSONL)**: Export filtered packets or sessions as `.pcap`, `.csv`, or `.jsonl`.
 
 ### Arkime-Style Exploration & Capture Management
 - **Sessions & Interactive Timeline**: Time-range bar (`Start`, `End`, `Bounding`, `Interval`, duration readout), `<canvas>` histogram (`Sessions | Packets | Bytes`, `Bars | Lines`, click-and-drag brush zoom), inline **`+`** SPI accordion with one-click filter pills, and **Session Inspector**.
-- **SPIView & SPIGraph**: Multi-color stacked **SPIGraph** time-series chart (`service`, `protocol`, `tags`, `dst_port`, `src_ip`, `dst_ip`) paired with aggregated top unique values and counts across all SPI fields.
-- **Conversations & Connections Graph**: Interactive force-directed network graph (internal green vs. external amber nodes, byte-weighted edges, draggable nodes) paired with a bidirectional `A <-> B` table and traffic ratio bars.
-- **Statistics**: SQL-side aggregations for protocol distribution, top endpoints, and clickable timeline buckets.
-- **Watch Folder & Live Capture (`Captures` Tab)**: Drop `.pcap`/`.pcapng` files into `data/watch/` for one-click scan & ingest, or run bounded live captures when `dumpcap`/`tshark` (Wireshark/Npcap) is installed.
+- **Metadata (Trends & Facets)**: Multi-color stacked time-series chart (`service`, `protocol`, `tags`, `dst_port`, `src_ip`, `dst_ip`) paired with aggregated top unique values and counts across all session metadata fields.
+- **Connections & Connections Graph**: Interactive force-directed network graph (zoom/pan, resizable split panel, internal green vs. external amber nodes, byte-weighted edges, draggable nodes) paired with a bidirectional `A <-> B` connections table and traffic ratio bars.
+- **CyberSpatial-Style Network Map (`Network Map` Tab)**: Groups assets into `/24` subnet & VLAN zones with OUI MAC vendor lookup, DHCP Option 12 hostnames, automated role classification (PLC, Server, DNS, Gateway, Workstation, External), directed service/threat arrows, draggable & renameable subnet boxes (with 6-dot drag handles), pinned node coordinates, zoom/pan, Asset & Edge Inspectors, and **PNG / JSON / GraphML / Mermaid** exports.
+- **Statistics & Capture Baseline Diff**: SQL-side aggregations for protocol distribution, top endpoints, and clickable timeline buckets, plus **Capture Baseline Diff** to surface new IPs, ports, JA3s, and domains between two captures.
+- **Watch Folder, Live Capture, Remote Sensor Deploy & Retention (`Captures` Tab)**: Drop `.pcap`/`.pcapng` files into `data/watch/`, run bounded live captures (`dumpcap`, `tshark`, or `tcpdump`), generate one-line Linux (`systemd`) or Windows (`Task Scheduler`) sensor installers with live heartbeat status, toggle **Legal Hold**, and prune old captures.
 
 ---
 
@@ -49,12 +57,41 @@ python -m uvicorn backend.main:app --reload --port 8000
 
 Open `http://127.0.0.1:8000` in your browser.
 
+### Docker Deployment
+
+```bash
+cd pcap_viewer
+docker compose up -d --build
+```
+
+Set `PACKETSCOPE_SENSOR_KEY` in your environment to require `X-Sensor-Key` authentication on remote sensor uploads and heartbeats, `PACKETSCOPE_AUTH_ENABLED=true` for RBAC login/audit enforcement, and `PACKETSCOPE_DATABASE_URL` to use PostgreSQL instead of SQLite.
+
 ### Running Tests
 
 ```bash
 cd pcap_viewer
 python -m pytest -v
 ```
+
+### Remote Sensor Agent
+
+Deploy `sensor/packetscope_sensor.py` (Python 3.10+ stdlib only, zero pip dependencies) on Linux, macOS, or Windows hosts to capture rolling chunks with `tcpdump`, `dumpcap`, or `tshark` and ship them to PacketScope:
+
+```bash
+python sensor/packetscope_sensor.py \
+  --server http://10.0.0.5:8000 \
+  --interface eth0 \
+  --interval 30 \
+  --bpf "not port 8000" \
+  --compress
+```
+
+Options:
+- `--sensor-name`: Custom sensor label (defaults to hostname; shown as a badge in **Captures**).
+- `--spool-dir`: Local spool directory for backpressure resilience if the server is offline (default `./packetscope_spool`).
+- `--tool`: Force `tcpdump`, `dumpcap`, or `tshark`.
+- `--snaplen`: Capture snap length in bytes (`0` = full packet).
+- `--once`: Run a single capture & upload cycle and exit.
 
 ---
 
@@ -110,8 +147,8 @@ arp
 ---
 
 ### 2. Sessions Tab (Arkime-Style Search & Timeline)
-- **Search Box (`q`)**: Case-insensitive search across `src_ip`, `dst_ip`, `service`, `protocol`, `flow_id`, and all extracted JSON metadata (tags like `metasploit-port` or `ics-ot`, DNS queries, HTTP hosts/URIs/User-Agents, TLS SNIs, JA3/JA3S hashes).
-  - Examples: `example.com`, `external-dst`, `ics-ot`, `metasploit-port`, `MODBUS`, `10.0.0.10`
+- **Search Box (`q`)**: Case-insensitive search across `src_ip`, `dst_ip`, `service`, `protocol`, `flow_id`, and all extracted JSON metadata (tags, Community ID, DNS queries, HTTP hosts/URIs/User-Agents, TLS SNIs, JA3/JA3S hashes). Supports space-separated terms and **`!` negative filters**.
+  - Examples: `example.com`, `!tcp`, `http !10.0.0.5`, `ics-write`, `metasploit-port`, `beaconing-suspect`
 - **Sort Dropdown**: Order by `First Seen`, `Total Bytes`, `Packet Count`, or `Duration`.
 - **Time-Range Bar & Timeline Brushing**:
   - Click and drag across the timeline `<canvas>` to zoom into a specific time window.
@@ -121,27 +158,45 @@ arp
 
 ---
 
-### 3. SPIView & SPIGraph Tab
+### 3. Metadata Tab
 - Use the top search box to narrow the session set (same `q` syntax as the **Sessions** tab) and honor any active time window.
-- Use the **SPIGraph** field selector (`Service`, `Protocol`, `Tags`, `Dst Port`, `Src IP`, `Dst IP`) to view stacked time-series trends.
+- Use the **Trend** field selector (`Service`, `Protocol`, `Tags`, `Dst Port`, `Src IP`, `Dst IP`) to view stacked time-series trends.
 - Click any value inside a field card (e.g., a `tls_ja3` hash, `http_hosts` entry, `dst_port`, or `tags` value) to jump straight to the **Sessions** tab filtered by that value.
 
 ---
 
 ### 4. Intel / Rules Tab
-- Add **IOCs** (`ip`, `domain`, `ja3`, `sha256`) and **Signature Rules** (`contains`, `regex`, `hex`).
-- Click **Scan Active Capture** to tag matching sessions with `ioc-match` and `rule:<name>`, then filter by those tags in **Sessions** or **SPIView**.
+- Click **Load Starter Pack** to seed built-in threat-hunting signature rules and case playbooks, or add custom **IOCs** (`ip`, `domain`, `ja3`, `sha256`) and **Signature Rules** (`contains`, `regex`, `hex`).
+- Click **Scan Active Capture** to tag matching sessions with `ioc-match` and `rule:<name>`, then filter by those tags in **Sessions** or **Metadata**.
+- Inspect the **Carved HTTP Artifacts** table at the bottom for all extracted files and SHA-256 hashes in the active capture.
 
 ---
 
-### 5. Conversations Tab & Connections Graph
-- **Search Box**: Filter host pairs by IP address, protocol, or service (e.g. `10.0.0.10` or `TLS`).
+### 5. Connections Tab & Graph
+- **Search Box**: Filter host pairs by IP address, protocol, or service, including **`!` negative filters** (e.g. `10.0.0.10`, `TLS`, `!DNS`).
 - **Sort Dropdown**: Sort conversations by `Total Bytes`, `Total Packets`, `Session Count`, or `Duration`.
-- **Connections Graph**: Click any node (green = internal, amber = external) to filter the table to that host, or drag nodes to rearrange the layout.
+- **Connections Graph**: Use **`+`**, **`-`**, **`Reset`**, mouse-wheel zoom, and background drag-pan to explore dense graphs. Drag the splitter bar between the graph and table to resize both panels dynamically. Click any node (green = internal, amber = external) to filter the table to that host.
 - **Row Actions**: Click **Packets** to jump to the **Packets** tab filtered to `(ip.src == A && ip.dst == B) || (ip.src == B && ip.dst == A)`, or **Sessions** to view flows involving Address A.
 
 ---
 
-### 6. Statistics Tab
-- Select a specific capture from the top **Capture** dropdown.
-- Click any **Timeline** bar to brush-filter the **Packets** tab to that time bucket, or click any **Top Endpoint** IP row to apply `ip.addr == <IP>` in the **Packets** tab.
+### 6. Network Map Tab
+- **Filter & Toggles**: Filter by IP/service/tag, choose a specific `Service`, toggle `Threats Only`, toggle `Subnet Zones`, or click `Reset Layout`.
+- **Interactive Canvas**:
+  - Scroll to zoom, drag background to pan, drag any node to pin its coordinates.
+  - Grab the **6-dot drag handle (`⋮⋮`)** on any subnet/zone header to move the subnet box and its assets together, or click the header to give the subnet a custom name.
+  - Click any **node** to inspect MAC/OUI vendor, hostnames, role, VLANs, sensors, and tags (or override its label/role), or click any **directed arrow** to inspect the link's services, ports, and volume.
+- **Exports**: Download the map as **PNG**, **JSON**, **GraphML** (Gephi/yEd), or **Mermaid** (`flowchart LR`).
+
+---
+
+### 7. Cases Tab
+- Create investigation cases manually, click **`+ Case`** in Packet Details or Session Inspector, or click **Promote to Case** from any active Packet/Session hunt.
+- Click **Auto-Triage Capture** (or enable **Auto-Case on Ingest** in **Captures**) to automatically group high-severity alerts (`ics-write`, `metasploit-port`, `ioc-match`, `beaconing-suspect`, `exfil-suspect`, `port-scan`) and custom **Case Playbooks** into cases with **MITRE ATT&CK** mappings.
+- Click **Export Markdown Report** to download an enriched incident report containing evidence summaries, carved HTTP artifact SHA-256/MD5 hashes, and an embedded Mermaid network topology diagram.
+
+---
+
+### 8. Statistics & Captures Tabs
+- **Statistics**: Select a capture and click any **Timeline** bar or **Top Endpoint** IP to filter the **Packets** tab.
+- **Captures**: Upload `.pcap`/`.pcapng`/`.gz`, scan `data/watch/`, run live captures, compare two captures with **Capture Baseline Diff**, toggle **Legal Hold**, or use **Deploy Remote Sensor** to generate Linux/Windows one-line installers and monitor connected sensor heartbeats.
