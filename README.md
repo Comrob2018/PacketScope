@@ -191,7 +191,7 @@ arp
 - **Connections Graph**: Use **`+`**, **`-`**, **`Reset`**, mouse-wheel zoom, and background drag-pan to explore dense graphs. Drag the splitter bar between the graph and table to resize both panels dynamically. Click any node (green = internal, amber = external) to filter the table to that host.
 - **Row Actions**: Click **Packets** to jump to the **Packets** tab filtered to `(ip.src == A && ip.dst == B) || (ip.src == B && ip.dst == A)`, or **Sessions** to view flows involving Address A.
 
-![Connections Tab](./docs/screenshots/Connections.png)
+![Connections Tab](./docs/screenshots/Connections_tab.png)
 
 ---
 
