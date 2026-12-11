@@ -4,6 +4,34 @@ Python-based network packet analysis, session search, and DFIR threat-hunting pl
 
 ---
 
+## Screenshots
+
+### Packets — 3-Pane Deep Inspection
+![Packets Tab](./docs/screenshots/Packets_tab.png)
+
+### Sessions — Timeline, Auto-Tags & Forensic Inspector
+![Sessions Tab](./docs/screenshots/Sessions_tab.png)
+
+### Analytics — KPIs, Stacked Trends & Metadata Facets
+![Analytics Tab](./docs/screenshots/Analytics_tab.png)
+
+### Connections — Force-Directed Graph & Directional Table
+![Connections Tab](./docs/screenshots/Connections.png)
+
+### Network Map — Zoned Topology & Threat Paths
+![Network Map Tab](./docs/screenshots/NetMap_tab.png)
+
+### Cases — Automated Playbooks, MITRE ATT&CK & Forensic Timeline
+![Cases Tab](./docs/screenshots/Cases_tab.png)
+
+### Intel / Rules — Watchlist, Signature Rules & Carved Artifacts
+![Intel / Rules Tab](./docs/screenshots/Intel_tab.png)
+
+### Captures — Watch Folder, Live Capture, Remote Sensors & Audit Log
+![Captures Tab](./docs/screenshots/Captures_tab.png)
+
+---
+
 ## Features
 
 ### Packet Ingestion & Dissection
@@ -160,7 +188,8 @@ arp
 
 ---
 
-### 3. Metadata Tab
+### 3. Analytics Tab (KPIs, Trends & Metadata Facets)
+- Displays capture **KPI summary cards** (Total Packets, Total Sessions, Total Volume, Protocols), **Protocol Distribution**, and clickable **Top Endpoints**.
 - Use the top search box to narrow the session set (same `q` syntax as the **Sessions** tab) and honor any active time window.
 - Use the **Trend** field selector (`Service`, `Protocol`, `Tags`, `Dst Port`, `Src IP`, `Dst IP`) to view stacked time-series trends.
 - Click any value inside a field card (e.g., a `tls_ja3` hash, `http_hosts` entry, `dst_port`, or `tags` value) to jump straight to the **Sessions** tab filtered by that value.
@@ -199,6 +228,5 @@ arp
 
 ---
 
-### 8. Statistics & Captures Tabs
-- **Statistics**: Select a capture and click any **Timeline** bar or **Top Endpoint** IP to filter the **Packets** tab.
-- **Captures**: Upload `.pcap`/`.pcapng`/`.gz`, scan `data/watch/`, run live captures, compare two captures with **Capture Baseline Diff**, toggle **Legal Hold**, or use **Deploy Remote Sensor** to generate Linux/Windows one-line installers and monitor connected sensor heartbeats.
+### 8. Captures Tab
+- Upload `.pcap`/`.pcapng`/`.gz`, scan `data/watch/`, run live captures, compare two captures with **Capture Baseline Diff**, verify capture SHA-256 integrity, toggle **Legal Hold**, review the **Recent Audit Log**, or use **Deploy Remote Sensor** to generate Linux/Windows one-line installers and monitor connected sensor heartbeats.
