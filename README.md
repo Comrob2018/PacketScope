@@ -1,4 +1,4 @@
-# <img src="./frontend/favicon.svg" alt="WireChisel Logo" width="38"/> WireChisel v1.0.0
+# <img src="./frontend/favicon.svg" alt="WireChisel Logo" width="38"/> WireChisel v1.1.0
 
 Python-based network packet analysis, session search, and DFIR threat-hunting platform combining deep packet inspection with interactive timelines, metadata trends, connection graphing, and remote sensor deployment.
 
