@@ -25,12 +25,11 @@
     <nav class="tabs" id="mainTabs">
       <button class="tab-btn active" data-tab="packets" title="Inspect individual packets, protocol layers, and hex bytes">Packets</button>
       <button class="tab-btn" data-tab="sessions" title="Search network flows, timeline histogram, and reconstructed streams">Sessions</button>
-      <button class="tab-btn" data-tab="spiview" title="View stacked time-series trends and aggregated metadata counts">Metadata</button>
+      <button class="tab-btn" data-tab="spiview" title="View capture KPIs, stacked trends, protocol distribution, and metadata facets">Analytics</button>
       <button class="tab-btn" data-tab="conversations" title="Analyze host-to-host connections and force-directed graph">Connections</button>
       <button class="tab-btn" data-tab="map" title="Explore subnet/VLAN topology, asset roles, and threat paths">Network Map</button>
       <button class="tab-btn" data-tab="cases" title="Manage investigation cases, playbooks, and incident reports">Cases</button>
       <button class="tab-btn" data-tab="intel" title="Manage IOC watchlists, signature rules, and STIX exports">Intel / Rules</button>
-      <button class="tab-btn" data-tab="stats" title="View capture KPIs, protocol breakdown, and top endpoints">Statistics</button>
       <button class="tab-btn" data-tab="captures" title="Upload PCAPs, deploy remote sensors, run live captures, and diff baselines">Captures</button>
     </nav>
 
@@ -275,10 +274,10 @@
       </div>
     </section>
 
-    <!-- METADATA TAB -->
+    <!-- ANALYTICS TAB (KPIs + Trends + Protocol/Endpoint Stats + Metadata Facets) -->
     <section id="tab-spiview" class="tab-panel">
       <div class="sessions-toolbar">
-        <input type="text" id="spiSearchInput" placeholder="Filter metadata sessions (IP, service, tag, SNI, host)..." />
+        <input type="text" id="spiSearchInput" placeholder="Filter analytics (IP, service, tag, SNI, host)..." />
         <select id="spiGraphFieldSelect">
           <option value="service">Trend: Service</option>
           <option value="protocol">Trend: Protocol</option>
@@ -290,16 +289,18 @@
         <button class="btn btn-accent" id="spiRefreshBtn">Refresh</button>
         <span id="spiSessionCount" class="muted">0 sessions</span>
       </div>
+      <div class="kpi-row" id="analyticsKpiRow" style="flex-shrink:0;"></div>
       <div class="pane" style="padding:8px 10px; flex-shrink:0;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px; gap:8px; flex-wrap:wrap;">
-          <strong style="font-size:12px;">Metadata Trends (Sessions over Time)</strong>
+          <strong style="font-size:12px;">Traffic Trends (Sessions over Time)</strong>
           <span id="spiGraphHover" class="muted" style="font-family:var(--mono); font-size:11px;">Hover bars for time &amp; breakdown</span>
           <div id="spiGraphLegend" style="display:flex; gap:10px; font-size:11px; font-family:var(--mono);"></div>
         </div>
         <canvas id="spiGraphCanvas" height="135" style="width:100%; height:135px; display:block;"></canvas>
       </div>
+      <div id="analyticsBreakdowns" style="display:grid; grid-template-columns:1fr 1fr; gap:10px; flex-shrink:0;"></div>
       <div class="spiview-grid" id="spiViewGrid">
-        <div class="empty-state">Select a capture or open Metadata to inspect aggregated field values.</div>
+        <div class="empty-state">Select a capture or open Analytics to inspect aggregated field values.</div>
       </div>
     </section>
 
@@ -536,13 +537,6 @@
             <tbody id="captureArtifactsBody"></tbody>
           </table>
         </div>
-      </div>
-    </section>
-
-    <!-- STATISTICS TAB -->
-    <section id="tab-stats" class="tab-panel">
-      <div class="stats-grid" id="statsContent">
-        <div class="empty-state">Select a capture to view statistics and timeline.</div>
       </div>
     </section>
 
