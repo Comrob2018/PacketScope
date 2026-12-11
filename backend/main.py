@@ -1,6 +1,9 @@
+import asyncio
 from contextlib import asynccontextmanager
+import os
 from pathlib import Path
 import shutil
+import time
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -17,6 +20,7 @@ from backend.api.auth import router as auth_router
 from backend.api.captures import router as captures_router
 from backend.api.cases import cases_router, hunts_router
 from backend.api.conversations import router as conversations_router
+from backend.api.events import event_bus, router as events_router
 from backend.api.intel import router as intel_router
 from backend.api.live import router as live_router
 from backend.api.map import router as map_router
@@ -29,10 +33,59 @@ from backend.api.timeline import router as timeline_router
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
 
+async def _background_scheduler():
+    from backend.api.live import WATCH_DIR
+    from backend.api.captures import RetentionIn, run_retention
+    from backend.database import SessionLocal
+    from backend.ingest.reader import detect_format
+    from backend.ingest.sessions import ingest_capture
+    import uuid
+
+    interval = max(5, int(os.environ.get("WIRECHISEL_WATCH_INTERVAL_SEC", "30")))
+    ret_days = int(os.environ.get("WIRECHISEL_RETENTION_DAYS", "0"))
+    while True:
+        await asyncio.sleep(interval)
+        db = SessionLocal()
+        try:
+            now = time.time()
+            for p in sorted(WATCH_DIR.iterdir()):
+                if not (p.is_file() and p.suffix.lower() in (".pcap", ".pcapng", ".cap", ".gz")):
+                    continue
+                if now - p.stat().st_mtime < 1.5:
+                    continue
+                try:
+                    fmt = detect_format(str(p))
+                    dest = CAPTURES_DIR / f"{uuid.uuid4().hex}_{p.name}"
+                    shutil.move(str(p), str(dest))
+                    cap = Capture(filename=p.name, file_path=str(dest), file_size=dest.stat().st_size, file_format=fmt, status="pending")
+                    db.add(cap)
+                    db.commit()
+                    db.refresh(cap)
+                    ingest_capture(db, cap.id)
+                    await event_bus.broadcast("watch_ingested", {"capture_id": cap.id, "filename": cap.filename})
+                except Exception:
+                    continue
+            if ret_days > 0:
+                run_retention(RetentionIn(max_age_days=ret_days), db=db)
+        except Exception:
+            pass
+        finally:
+            db.close()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
-    yield
+    event_bus.loop = asyncio.get_running_loop()
+    task = asyncio.create_task(_background_scheduler())
+    try:
+        yield
+    finally:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
 
 
 app = FastAPI(
@@ -55,6 +108,7 @@ app.include_router(captures_router)
 app.include_router(cases_router)
 app.include_router(hunts_router)
 app.include_router(conversations_router)
+app.include_router(events_router)
 app.include_router(intel_router)
 app.include_router(live_router)
 app.include_router(map_router)
