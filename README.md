@@ -102,9 +102,9 @@ Options:
 ## Filtering Guide by Tab
 
 ### 1. Packets Tab (Display Filter)
-The **Display Filter** bar at the top of the **Packets** tab uses a safe recursive-descent parser (no raw SQL). It supports autocomplete suggestions, recent filter history, and quick-filter chips.
-
 ![Packets Tab](./docs/screenshots/Packets_tab.png)
+
+The **Display Filter** bar at the top of the **Packets** tab uses a safe recursive-descent parser (no raw SQL). It supports autocomplete suggestions, recent filter history, and quick-filter chips.
 
 #### Bare Protocol Keywords
 ```text
@@ -153,6 +153,8 @@ arp
 ---
 
 ### 2. Sessions Tab (Search & Timeline)
+![Sessions Tab](./docs/screenshots/Sessions_tab.png)
+
 - **Search Box (`q`)**: Case-insensitive search across `src_ip`, `dst_ip`, `service`, `protocol`, `flow_id`, and all extracted JSON metadata (tags, Community ID, DNS queries, HTTP hosts/URIs/User-Agents, TLS SNIs, JA3/JA3S hashes). Supports space-separated terms and **`!` negative filters**.
   - Examples: `example.com`, `!tcp`, `http !10.0.0.5`, `ics-write`, `metasploit-port`, `beaconing-suspect`
 - **Sort Dropdown**: Order by `First Seen`, `Total Bytes`, `Packet Count`, or `Duration`.
@@ -162,40 +164,45 @@ arp
   - Use `Start` / `End` inputs with `Apply` or click `Reset` to clear the time window.
 - **Inline `+` Accordion**: Click `+` on any session row to expand its SPI fields and click the inline `+` pill next to any value (e.g. a JA3 hash or SNI) to filter Sessions by that value.
 
-![Sessions Tab](./docs/screenshots/Sessions_tab.png)
 
 ---
 
 ### 3. Analytics Tab (KPIs, Trends & Metadata Facets)
+![Analytics Tab](./docs/screenshots/Analytics_tab.png)
+
 - Displays capture **KPI summary cards** (Total Packets, Total Sessions, Total Volume, Protocols), **Protocol Distribution**, and clickable **Top Endpoints**.
 - Use the top search box to narrow the session set (same `q` syntax as the **Sessions** tab) and honor any active time window.
 - Use the **Trend** field selector (`Service`, `Protocol`, `Tags`, `Dst Port`, `Src IP`, `Dst IP`) to view stacked time-series trends.
 - Click any value inside a field card (e.g., a `tls_ja3` hash, `http_hosts` entry, `dst_port`, or `tags` value) to jump straight to the **Sessions** tab filtered by that value.
 
-![Analytics Tab](./docs/screenshots/Analytics_tab.png)
 
 ---
 
 ### 4. Intel / Rules Tab
+![Intel / Rules Tab](./docs/screenshots/Intel_tab.png)
+
 - Click **Load Starter Pack** to seed built-in threat-hunting signature rules and case playbooks, or add custom **IOCs** (`ip`, `domain`, `ja3`, `sha256`) and **Signature Rules** (`contains`, `regex`, `hex`).
 - Click **Scan Active Capture** to tag matching sessions with `ioc-match` and `rule:<name>`, then filter by those tags in **Sessions** or **Analytics**.
 - Inspect the **Carved HTTP Artifacts** table at the bottom for all extracted files and SHA-256 hashes in the active capture.
 
-![Intel / Rules Tab](./docs/screenshots/Intel_tab.png)
+
 
 ---
 
 ### 5. Connections Tab & Graph
+![Connections Tab](./docs/screenshots/Connections_tab.png)
+
 - **Search Box**: Filter host pairs by IP address, protocol, or service, including **`!` negative filters** (e.g. `10.0.0.10`, `TLS`, `!DNS`).
 - **Sort Dropdown**: Sort conversations by `Total Bytes`, `Total Packets`, `Session Count`, or `Duration`.
 - **Connections Graph**: Use **`+`**, **`-`**, **`Reset`**, mouse-wheel zoom, and background drag-pan to explore dense graphs. Drag the splitter bar between the graph and table to resize both panels dynamically. Click any node (green = internal, amber = external) to filter the table to that host.
 - **Row Actions**: Click **Packets** to jump to the **Packets** tab filtered to `(ip.src == A && ip.dst == B) || (ip.src == B && ip.dst == A)`, or **Sessions** to view flows involving Address A.
 
-![Connections Tab](./docs/screenshots/Connections_tab.png)
 
 ---
 
 ### 6. Network Map Tab
+![Network Map Tab](./docs/screenshots/NetMap_tab.png)
+
 - **Filter & Toggles**: Filter by IP/service/tag, choose a specific `Service`, toggle `Threats Only`, toggle `Subnet Zones`, or click `Reset Layout`.
 - **Interactive Canvas**:
   - Scroll to zoom, drag background to pan, drag any node to pin its coordinates.
@@ -203,20 +210,22 @@ arp
   - Click any **node** to inspect MAC/OUI vendor, hostnames, role, VLANs, sensors, and tags (or override its label/role), or click any **directed arrow** to inspect the link's services, ports, and volume.
 - **Exports**: Download the map as **PNG**, **JSON**, **GraphML** (Gephi/yEd), or **Mermaid** (`flowchart LR`).
 
-![Network Map Tab](./docs/screenshots/NetMap_tab.png)
 
 ---
 
 ### 7. Cases Tab
+![Cases Tab](./docs/screenshots/Cases_tab.png)
+
 - Create investigation cases manually, click **`+ Case`** in Packet Details or Session Inspector, or click **Promote to Case** from any active Packet/Session hunt.
 - Click **Auto-Triage Capture** (or enable **Auto-Case on Ingest** in **Captures**) to automatically group high-severity alerts (`ics-write`, `metasploit-port`, `ioc-match`, `beaconing-suspect`, `exfil-suspect`, `port-scan`) and custom **Case Playbooks** into cases with **MITRE ATT&CK** mappings.
 - Click **Export Markdown Report** to download an enriched incident report containing evidence summaries, carved HTTP artifact SHA-256/MD5 hashes, and an embedded Mermaid network topology diagram.
 
-![Cases Tab](./docs/screenshots/Cases_tab.png)
 
 ---
 
 ### 8. Captures Tab
+![Captures Tab](./docs/screenshots/Captures_tab.png)
+
 - Upload `.pcap`/`.pcapng`/`.gz`, scan `data/watch/`, run live captures, compare two captures with **Capture Baseline Diff**, verify capture SHA-256 integrity, toggle **Legal Hold**, review the **Recent Audit Log**, or use **Deploy Remote Sensor** to generate Linux/Windows one-line installers and monitor connected sensor heartbeats.
 
-![Captures Tab](./docs/screenshots/Captures_tab.png)
+
