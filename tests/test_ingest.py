@@ -45,6 +45,7 @@ def test_decode_protocols(sample_pcap):
     assert d5["protocol"] == "TLS"
     assert d5["metadata_json"]["tls_sni"] == "secure.example.com"
     assert len(d5["metadata_json"]["tls_ja3"]) == 32
+    assert d5["metadata_json"]["tls_ja4"].startswith("t12d") and d5["metadata_json"]["tls_ja4"].count("_") == 2
 
     d6 = decode_packet(records[6].raw_bytes)
     assert d6["protocol"] == "ICMP"
@@ -148,3 +149,27 @@ def test_vlan_vxlan_community_id_and_extra_dissectors():
     d_dhcp = decode_packet(_ipv4_udp("0.0.0.0", "255.255.255.255", 68, 67, bytes(dhcp_body) + dhcp_opts))
     assert d_dhcp["protocol"] == "DHCP"
     assert d_dhcp["metadata_json"]["dhcp_hostname"] == "plc-001"
+
+
+def test_geoip_and_ipv4_fragment_reassembly():
+    import socket
+    import dpkt
+    from backend.ingest.geoip import lookup_geoip
+    from backend.ingest.decoder import IPv4FragmentReassembler
+
+    assert lookup_geoip("8.8.8.8")["asn"] == "AS15169"
+    assert lookup_geoip("10.0.0.5") is None
+
+    # Build a TCP segment split across two 8-byte-aligned IPv4 fragments
+    tcp_bytes = bytes(dpkt.tcp.TCP(sport=44444, dport=80, flags=dpkt.tcp.TH_PUSH | dpkt.tcp.TH_ACK, seq=1, ack=1, data=b"GET /frag HTTP/1.1\r\nHost: x\r\n\r\n"))
+    split_at = 24  # multiple of 8
+    ip1 = dpkt.ip.IP(src=socket.inet_aton("10.0.0.1"), dst=socket.inet_aton("8.8.8.8"), p=dpkt.ip.IP_PROTO_TCP, id=0x1234, mf=1, offset=0, data=tcp_bytes[:split_at])
+    ip2 = dpkt.ip.IP(src=socket.inet_aton("10.0.0.1"), dst=socket.inet_aton("8.8.8.8"), p=dpkt.ip.IP_PROTO_TCP, id=0x1234, mf=0, offset=split_at // 8, data=tcp_bytes[split_at:])
+
+    reasm = IPv4FragmentReassembler()
+    assert reasm.feed(bytes(ip1), linktype=101) is None
+    res = reasm.feed(bytes(ip2), linktype=101)
+    assert res is not None
+    assert res["protocol"] == "HTTP"
+    assert res["metadata_json"]["ip_reassembled"] is True
+    assert res["metadata_json"]["http_uri"] == "/frag"
