@@ -297,6 +297,19 @@ def _parse_tls_handshake(payload: bytes) -> dict[str, Any]:
             )
             meta["tls_ja3"] = hashlib.md5(ja3_raw.encode("ascii")).hexdigest()
 
+            ver_map = {0x0304: "13", 0x0303: "12", 0x0302: "11", 0x0301: "10", 0x0300: "s3"}
+            ja4_ver = ver_map.get(client_ver, "00")
+            sni_flag = "d" if meta.get("tls_sni") else "i"
+            alpn_raw = meta.get("tls_alpn", "").split(",")[0]
+            alpn_2 = (alpn_raw[0] + alpn_raw[-1]) if len(alpn_raw) >= 2 else "00"
+            ja4_a = f"t{ja4_ver}{sni_flag}{min(99, len(ciphers)):02d}{min(99, len(exts)):02d}{alpn_2}"
+            ja4_b_str = ",".join(f"{c:04x}" for c in sorted(ciphers))
+            ja4_b = hashlib.sha256(ja4_b_str.encode("ascii")).hexdigest()[:12] if ja4_b_str else "000000000000"
+            ja4_c_exts = sorted(e for e in exts if e not in (0x0000, 0x0010))
+            ja4_c_str = ",".join(f"{e:04x}" for e in ja4_c_exts)
+            ja4_c = hashlib.sha256(ja4_c_str.encode("ascii")).hexdigest()[:12] if ja4_c_str else "000000000000"
+            meta["tls_ja4"] = f"{ja4_a}_{ja4_b}_{ja4_c}"
+
         elif hs_type == 2:  # ServerHello
             if pos + 34 > len(payload):
                 return meta
@@ -729,6 +742,35 @@ def decode_packet(raw_bytes: bytes, linktype: int = 1) -> dict[str, Any]:
             if isinstance(network, dpkt.ip.IP):
                 meta["ip_version"] = 4
                 meta["ip_ttl"] = network.ttl
+                frag_off = network.offset * 8
+                more_frags = bool(network.mf)
+                if frag_off > 0 or more_frags:
+                    meta["ip_fragmented"] = True
+                    meta["ip_frag_id"] = network.id
+                    meta["ip_frag_offset"] = frag_off
+                    meta["ip_frag_mf"] = more_frags
+                    meta["ip_proto_num"] = network.p
+                    if frag_off > 0:
+                        protocol = f"IP_FRAG_{network.p}"
+                        transport_protocol = protocol
+                        info = f"IPv4 Fragment ID=0x{network.id:04x} Offset={frag_off} MF={int(more_frags)}"
+                        flow_id = compute_flow_id(src_ip, None, dst_ip, None, protocol)
+                        return {
+                            "src_ip": src_ip,
+                            "dst_ip": dst_ip,
+                            "src_port": None,
+                            "dst_port": None,
+                            "protocol": protocol,
+                            "transport_protocol": transport_protocol,
+                            "packet_length": len(raw_bytes),
+                            "tcp_flags": None,
+                            "tcp_seq": None,
+                            "info": info,
+                            "flow_id": flow_id,
+                            "encryption_status": "Cleartext",
+                            "metadata_json": meta,
+                            "app_payload": bytes(network.data) if network.data else b"",
+                        }
             else:
                 meta["ip_version"] = 6
                 meta["ip_ttl"] = network.hlim
@@ -908,6 +950,55 @@ def decode_packet(raw_bytes: bytes, linktype: int = 1) -> dict[str, Any]:
         "metadata_json": meta or None,
         "app_payload": app_payload,
     }
+
+
+class IPv4FragmentReassembler:
+    def __init__(self) -> None:
+        self._buf: dict[tuple[str, str, int, int], list[tuple[int, bytes, bool]]] = {}
+
+    def feed(self, raw_bytes: bytes, linktype: int = 1) -> Optional[dict[str, Any]]:
+        try:
+            _, network, _, _ = _parse_link_layer(raw_bytes, linktype)
+            if not isinstance(network, dpkt.ip.IP):
+                return None
+            frag_off = network.offset * 8
+            more_frags = bool(network.mf)
+            if frag_off == 0 and not more_frags:
+                return None
+            key = (ip_to_str(network.src), ip_to_str(network.dst), network.id, network.p)
+            frags = self._buf.setdefault(key, [])
+            frags.append((frag_off, bytes(network.data), more_frags))
+            if more_frags:
+                return None
+            # Final fragment received; attempt contiguous reassembly from offset 0
+            ordered = sorted(frags, key=lambda x: x[0])
+            if ordered[0][0] != 0:
+                return None
+            payload = bytearray()
+            for off, chunk, _mf in ordered:
+                if off > len(payload):
+                    return None
+                if off < len(payload):
+                    chunk = chunk[len(payload) - off :]
+                payload.extend(chunk)
+            self._buf.pop(key, None)
+            # Build synthetic IPv4 packet with reassembled payload to decode L4+L7
+            synth_ip = dpkt.ip.IP(
+                src=network.src,
+                dst=network.dst,
+                p=network.p,
+                ttl=network.ttl,
+                id=network.id,
+                data=bytes(payload),
+            )
+            synth_ip.len = len(bytes(synth_ip))
+            dec = decode_packet(bytes(synth_ip), linktype=101)
+            if dec["metadata_json"] is None:
+                dec["metadata_json"] = {}
+            dec["metadata_json"]["ip_reassembled"] = True
+            return dec
+        except Exception:
+            return None
 
 
 def decode_packet_layers(
