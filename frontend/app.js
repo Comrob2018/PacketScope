@@ -886,12 +886,49 @@ async function loadSPIView() {
   const graphParams = new URLSearchParams(params);
   graphParams.set("field", $("spiGraphFieldSelect").value);
 
-  const [data, graphData] = await Promise.all([
+  const [data, graphData, stats] = await Promise.all([
     api(`/api/spiview?${params.toString()}`),
     api(`/api/spiview/graph?${graphParams.toString()}`),
+    state.activeCaptureId ? api(`/api/captures/${state.activeCaptureId}/stats`) : Promise.resolve(null),
   ]);
   drawSPIGraph(graphData);
   $("spiSessionCount").textContent = `${data.session_count} sessions`;
+
+  const kpiRow = $("analyticsKpiRow");
+  const breakdowns = $("analyticsBreakdowns");
+  if (stats) {
+    kpiRow.innerHTML = `
+      <div class="kpi-box"><div class="kpi-label">Total Packets</div><div class="kpi-value">${stats.packet_count}</div></div>
+      <div class="kpi-box"><div class="kpi-label">Total Sessions</div><div class="kpi-value">${stats.session_count}</div></div>
+      <div class="kpi-box"><div class="kpi-label">Total Volume</div><div class="kpi-value">${formatBytes(stats.total_bytes)}</div></div>
+      <div class="kpi-box"><div class="kpi-label">Protocols</div><div class="kpi-value">${stats.protocols.length}</div></div>
+    `;
+    const maxProto = Math.max(1, ...stats.protocols.map((p) => p.packets));
+    const maxEp = Math.max(1, ...stats.top_endpoints.map((e) => e.packets));
+    breakdowns.innerHTML = `
+      <div class="stat-card">
+        <h3>Protocol Distribution</h3>
+        ${stats.protocols.slice(0, 8).map((p) => `
+          <div class="bar-row">
+            <span>${escapeHtml(p.protocol)}</span>
+            <div class="bar-track"><div class="bar-fill" style="width:${(p.packets / maxProto) * 100}%"></div></div>
+            <span class="muted">${p.packets} pkts</span>
+          </div>`).join("")}
+      </div>
+      <div class="stat-card">
+        <h3>Top Endpoints (Click to filter)</h3>
+        ${stats.top_endpoints.slice(0, 8).map((ep) => `
+          <div class="bar-row" style="cursor:pointer" onclick="filterByIp('${escapeHtml(ep.ip)}')">
+            <span>${escapeHtml(ep.ip)}</span>
+            <div class="bar-track"><div class="bar-fill" style="width:${(ep.packets / maxEp) * 100}%"></div></div>
+            <span class="muted">${ep.packets} pkts</span>
+          </div>`).join("")}
+      </div>
+    `;
+  } else {
+    kpiRow.innerHTML = "";
+    breakdowns.innerHTML = "";
+  }
   const grid = $("spiViewGrid");
   const entries = Object.entries(data.fields || {});
   if (!entries.length) {
@@ -1927,67 +1964,6 @@ function updateSensorPreview() {
   }
 }
 
-async function loadStats() {
-  const container = $("statsContent");
-  if (!state.activeCaptureId) {
-    container.innerHTML = '<div class="empty-state">Select a specific capture to view statistics.</div>';
-    return;
-  }
-  const stats = await api(`/api/captures/${state.activeCaptureId}/stats`);
-  const maxProto = Math.max(1, ...stats.protocols.map((p) => p.packets));
-  const maxEp = Math.max(1, ...stats.top_endpoints.map((e) => e.packets));
-  const maxBucket = Math.max(1, ...stats.timeline.map((b) => b.packets));
-
-  container.innerHTML = `
-    <div class="kpi-row">
-      <div class="kpi-box"><div class="kpi-label">Total Packets</div><div class="kpi-value">${stats.packet_count}</div></div>
-      <div class="kpi-box"><div class="kpi-label">Total Sessions</div><div class="kpi-value">${stats.session_count}</div></div>
-      <div class="kpi-box"><div class="kpi-label">Total Volume</div><div class="kpi-value">${formatBytes(stats.total_bytes)}</div></div>
-      <div class="kpi-box"><div class="kpi-label">Protocols</div><div class="kpi-value">${stats.protocols.length}</div></div>
-    </div>
-
-    <div class="stat-card" style="grid-column: span 2;">
-      <h3>Capture Timeline (Click any bucket to filter packets)</h3>
-      <div class="timeline-bars">
-        ${stats.timeline
-          .map(
-            (b) =>
-              `<div class="timeline-bar" style="height:${Math.max(4, (b.packets / maxBucket) * 100)}%; cursor:pointer;" onclick="brushTimeline(${b.start}, ${b.end})" title="${b.packets} pkts (${formatBytes(b.bytes)})"></div>`
-          )
-          .join("")}
-      </div>
-    </div>
-
-    <div class="stat-card">
-      <h3>Protocol Distribution</h3>
-      ${stats.protocols
-        .map(
-          (p) => `
-        <div class="bar-row">
-          <span>${escapeHtml(p.protocol)}</span>
-          <div class="bar-track"><div class="bar-fill" style="width:${(p.packets / maxProto) * 100}%"></div></div>
-          <span class="muted">${p.packets} pkts</span>
-        </div>`
-        )
-        .join("")}
-    </div>
-
-    <div class="stat-card">
-      <h3>Top Endpoints</h3>
-      ${stats.top_endpoints
-        .map(
-          (ep) => `
-        <div class="bar-row" style="cursor:pointer" onclick="filterByIp('${escapeHtml(ep.ip)}')">
-          <span>${escapeHtml(ep.ip)}</span>
-          <div class="bar-track"><div class="bar-fill" style="width:${(ep.packets / maxEp) * 100}%"></div></div>
-          <span class="muted">${ep.packets} pkts</span>
-        </div>`
-        )
-        .join("")}
-    </div>
-  `;
-}
-
 window.brushTimeline = function (startEpoch, endEpoch) {
   state.startTime = new Date(startEpoch * 1000).toISOString();
   state.endTime = new Date(endEpoch * 1000).toISOString();
@@ -2025,7 +2001,6 @@ async function refreshActiveTab() {
   else if (state.activeTab === "map") await loadNetworkMap();
   else if (state.activeTab === "cases") await loadCases();
   else if (state.activeTab === "intel") await loadIntel();
-  else if (state.activeTab === "stats") await loadStats();
   else if (state.activeTab === "captures") {
     await loadCaptures();
     await loadLiveAndWatch();
