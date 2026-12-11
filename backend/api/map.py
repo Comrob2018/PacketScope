@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session as DbSession
 
 from backend.database import get_db
 from backend.ingest.decoder import classify_ip
+from backend.ingest.geoip import lookup_geoip
 from backend.ingest.oui import lookup_oui
 from backend.ingest.sessions import ICS_OT_SERVICES
 from backend.models import Capture, MapNodeMeta, MapZoneMeta, Session
@@ -222,6 +223,7 @@ def get_network_map(
                 "custom_label": saved.custom_label if saved else None,
                 "role": role,
                 "scope": n["scope"],
+                "geo": lookup_geoip(ip) if n["scope"] == "external" else None,
                 "zone": zone_id,
                 "risk": risk,
                 "macs": sorted(n["macs"]),
