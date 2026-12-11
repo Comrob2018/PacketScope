@@ -10,14 +10,14 @@ Python-based network packet analysis, session search, and DFIR threat-hunting pl
 
 ### Packet Ingestion & Dissection
 - **PCAP, PCAP-NG & Gzip Support**: Binary reader supporting little/big-endian microsecond & nanosecond PCAP, PCAP-NG (`SHB`, `IDB`, `EPB`, `SPB`), and transparent `.pcap.gz`/`.pcapng.gz` decompression, preserving `linktype` (Ethernet, Raw IP, Linux SLL).
-- **Encapsulation Unwrapping**: Decapsulates **802.1Q / QinQ VLANs**, **MPLS**, **GRE**, and **VXLAN** tunnels.
+- **Encapsulation Unwrapping & IP Reassembly**: Decapsulates **802.1Q / QinQ VLANs**, **MPLS**, **GRE**, and **VXLAN** tunnels, and reassembles fragmented IPv4 datagrams during ingestion.
 - **On-Demand Raw Byte Access & Storage**: Metadata is indexed in SQLite (WAL mode) or **PostgreSQL** (`WIRECHISEL_DATABASE_URL`), while raw packet bytes remain in the original capture file and are fetched via `raw_offset` and `raw_length`.
 - **Background Ingestion**: Supports async background ingestion with live packet progress polling.
 - **Protocol Coverage & Plugins**: Ethernet II, ARP, IPv4, IPv6, ICMP, ICMPv6, TCP, UDP, DNS, DHCP, HTTP/1.1, HTTP/2, QUIC, TLS (`ClientHello` SNI/ALPN, `ServerHello` cipher/ALPN, X.509 certificate subject/issuer/SANs), SSH, NTP, FTP, SMTP, SMB2, deep ICS/OT dissectors (**Modbus/TCP**, **S7comm**, **DNP3**, **BACnet/IP**), plus auto-loaded custom Python dissectors in `data/plugins/`.
-- **3-Pane Packet Inspector**: Paginated packet list, expandable protocol layer tree with **click-to-highlight byte ranges**, synchronized Hex & ASCII dump, **analyst notes & bookmarks**, instant hover tooltips, and keyboard navigation (`Ctrl+K` to focus filter, `ArrowUp`/`ArrowDown` to step rows).
+- **3-Pane Packet Inspector**: Paginated packet list, expandable protocol layer tree with **click-to-highlight byte ranges**, synchronized Hex & ASCII dump, **Copy JSON**, **analyst notes & bookmarks**, instant hover tooltips, and keyboard navigation (`Ctrl+K` to focus filter, `ArrowUp`/`ArrowDown` to step rows).
 
 ### Security & Threat Hunting
-- **JA3 / JA3S TLS Fingerprinting**: Computes MD5 JA3 and JA3S hashes from TLS handshakes (filtering GREASE values).
+- **JA3 / JA3S / JA4 TLS Fingerprinting**: Computes MD5 JA3/JA3S and SHA-256 JA4 fingerprints from TLS handshakes (filtering GREASE values).
 - **Session Auto-Tagging**: Automatically flags sessions during ingestion:
   - `internal`, `external-src`, `external-dst` (RFC1918/loopback vs. public IP classification)
   - `cleartext-http`, `non-standard-port`, `tcp-reset`
@@ -29,25 +29,24 @@ Python-based network packet analysis, session search, and DFIR threat-hunting pl
   - `metasploit-port` (port `4444` alert tag)
   - `self-signed-cert` and `expired-cert` (TLS X.509 certificate anomaly detection)
   - `ioc-match` and `rule:<name>` (IOC Watchlist & Signature Rules hits)
-- **IOC Watchlist, Rules, Starter Pack, STIX 2.1 & Webhooks (`Intel / Rules` Tab)**: Manage IP/Domain/JA3/SHA-256 watchlists and `contains` / `regex` / `hex` payload signature rules, load the one-click **Starter Threat-Hunting Pack**, export **STIX 2.1** bundles, configure outbound **webhooks**, and import **Suricata EVE JSON / Zeek** logs.
+- **IOC Watchlist, Rules, Threat-Intel Feeds, STIX 2.1 & Webhooks (`Intel / Rules` Tab)**: Manage IP/Domain/JA3/SHA-256 watchlists and `contains` / `regex` / `hex` payload signature rules, load the one-click **Starter Threat-Hunting Pack**, sync **Abuse.ch Feodo Tracker** IPs & **SSLBL** JA3 feeds, export **STIX 2.1** bundles, configure outbound **webhooks**, and import **Suricata EVE JSON / Zeek** logs.
 - **Capture-Wide Carved HTTP Artifacts**: View all extracted HTTP bodies across a capture in **Intel / Rules** (with MIME type, size, SHA-256, and download links).
-- **Optional Users, RBAC & Audit Log**: Enable `WIRECHISEL_AUTH_ENABLED=true` for PBKDF2 password auth, signed session tokens (`admin`, `analyst`, `readonly` roles), and an **Audit Log** in **Captures**.
+- **Users, RBAC & Audit Log (`Account` Modal)**: Enable `WIRECHISEL_AUTH_ENABLED=true` for PBKDF2 password auth, signed session tokens (`admin`, `analyst`, `readonly` roles), in-browser **Account** setup/login/user management, and an **Audit Log** in **Captures**.
 - **Investigation Cases, Playbooks & MITRE ATT&CK (`Cases` Tab)**: Group packets and sessions into cases, auto-map session tags to **MITRE ATT&CK / ATT&CK for ICS** techniques, run one-click **Auto-Triage Capture** or **Auto-Case on Ingest**, define custom **Case Playbooks** (`CaseRule`), **Promote to Case** from any hunt, and export enriched **Markdown Incident Reports** (including carved artifact hashes and Mermaid topology).
 - **Saved Hunt Queries**: Save and reuse named packet and session hunt filters in SQLite.
-- **Community ID & Encrypted Traffic**: Computes standard **Community ID (`1:...`)** flow correlation hashes, tracks `encryption_status` (`Encrypted (Metadata Only)` vs. `Cleartext`), and supports attaching an `SSLKEYLOGFILE` per capture.
-- **Sequence-Aware TCP Stream Reassembly & Redaction**: Reorders TCP segments by 32-bit sequence number, deduplicates/trims retransmissions, detects sequence gaps, and supports toggleable **PII redaction** (`email` / `Bearer` token masking).
+- **Community ID & On-Demand TLS Decryption**: Computes standard **Community ID (`1:...`)** flow correlation hashes, tracks `encryption_status` (`Encrypted (Metadata Only)`, `Decrypted (Keylog)`, or `Cleartext`), and supports attaching an `SSLKEYLOGFILE` per capture for on-demand `tshark` decryption in Session Inspector.
+- **Sequence-Aware TCP Stream Reassembly, WebSocket/HTTP2 & Redaction**: Reorders TCP segments by 32-bit sequence number, deduplicates/trims retransmissions, detects sequence gaps, decodes **RFC 6455 WebSocket** frames & **HTTP/2** frame headers, and supports toggleable **PII redaction** (`email` / `Bearer` token masking).
 - **HTTP File Carving, Magic-Byte & Entropy Analysis**: Extracts HTTP request/response bodies (supporting `Content-Length` and `Transfer-Encoding: chunked`), computes **SHA-256** and **MD5** hashes, detects magic bytes (`PE/EXE`, `ELF`, `PDF`, `ZIP/Office`, `PNG`, `GZIP`), flags **`TYPE MISMATCH`** on disguised executables/archives, and calculates Shannon entropy.
 - **Cleartext Credential Harvester & Strings Extractor**: Detects HTTP Basic Auth, Bearer tokens, FTP `USER`/`PASS`, SMTP `AUTH`, and PEM private key headers (`cleartext-creds` tag), with in-browser **Strings** (URLs/IPs) and **Creds** inspection inside Session Inspector.
 - **Chain of Custody & Forensic Timeline**: Computes capture **SHA-256** on upload with one-click **Verify** integrity checks (`GET /api/captures/{id}/verify`), and builds a unified chronological **Forensic Timeline** per Case (embedded in Markdown reports).
 - **Exports (PCAP, CSV, JSONL)**: Export filtered packets or sessions as `.pcap`, `.csv`, or `.jsonl`.
 
-### Arkime-Style Exploration & Capture Management
-- **Sessions & Interactive Timeline**: Time-range bar (`Start`, `End`, `Bounding`, `Interval`, duration readout), `<canvas>` histogram (`Sessions | Packets | Bytes`, `Bars | Lines`, click-and-drag brush zoom), inline **`+`** SPI accordion with one-click filter pills, and **Session Inspector**.
-- **Metadata (Trends & Facets)**: Multi-color stacked time-series chart (`service`, `protocol`, `tags`, `dst_port`, `src_ip`, `dst_ip`) paired with aggregated top unique values and counts across all session metadata fields.
+### Exploration, Mapping & Capture Management
+- **Sessions & Interactive Timeline**: Time-range bar (`Start`, `End`, `Bounding`, `Interval`, duration readout), `<canvas>` histogram (`Sessions | Packets | Bytes`, `Bars | Lines`, click-and-drag brush zoom), inline **`+`** SPI accordion with one-click filter pills, **Columns ▾** visibility toggle, and **Session Inspector** (`Copy JSON`, `Copy cURL`, `Strings`, `Creds`).
+- **Analytics (`Analytics` Tab)**: Capture **KPI summary cards**, **Protocol Distribution**, clickable **Top Endpoints**, multi-color stacked **Traffic Trends** chart (`service`, `protocol`, `tags`, `dst_port`, `src_ip`, `dst_ip`), and clickable **Metadata Facets**.
 - **Connections & Connections Graph**: Interactive force-directed network graph (zoom/pan, resizable split panel, internal green vs. external amber nodes, byte-weighted edges, draggable nodes) paired with a bidirectional `A <-> B` connections table and traffic ratio bars.
-- **CyberSpatial-Style Network Map (`Network Map` Tab)**: Groups assets into `/24` subnet & VLAN zones with OUI MAC vendor lookup, DHCP Option 12 hostnames, automated role classification (PLC, Server, DNS, Gateway, Workstation, External), directed service/threat arrows, draggable & renameable subnet boxes (with 6-dot drag handles), pinned node coordinates, zoom/pan, Asset & Edge Inspectors, and **PNG / JSON / GraphML / Mermaid** exports.
-- **Statistics & Capture Baseline Diff**: SQL-side aggregations for protocol distribution, top endpoints, and clickable timeline buckets, plus **Capture Baseline Diff** to surface new IPs, ports, JA3s, and domains between two captures.
-- **Watch Folder, Live Capture, Remote Sensor Deploy & Retention (`Captures` Tab)**: Drop `.pcap`/`.pcapng` files into `data/watch/`, run bounded live captures (`dumpcap`, `tshark`, or `tcpdump`), generate one-line Linux (`systemd`) or Windows (`Task Scheduler`) sensor installers with live heartbeat status, toggle **Legal Hold**, and prune old captures.
+- **Network Map (`Network Map` Tab)**: Groups assets into `/24` subnet & VLAN zones with OUI MAC vendor lookup, **offline GeoIP / ASN enrichment** (`data/geoip/*.mmdb` + built-in fallback), DHCP Option 12 hostnames, automated role classification (PLC, Server, DNS, Gateway, Workstation, External), directed service/threat arrows, draggable & renameable subnet boxes (with 6-dot drag handles), pinned node coordinates, zoom/pan, Asset & Edge Inspectors, and **PNG / JSON / GraphML / Mermaid** exports.
+- **Capture Baseline Diff, Auto-Watch & Live Events (`Captures` Tab)**: Compare two captures for new IPs, ports, JA3s, and domains; auto-ingest `.pcap`/`.pcapng`/`.gz` files dropped into `data/watch/` on a background schedule (`WIRECHISEL_WATCH_INTERVAL_SEC`); receive **real-time WebSocket notifications** (`/ws/events`); run bounded live captures (`dumpcap`, `tshark`, or `tcpdump`); generate one-line Linux (`systemd`) or Windows (`Task Scheduler`) sensor installers with live heartbeat status; toggle **Legal Hold**; and schedule retention cleanup (`WIRECHISEL_RETENTION_DAYS`).
 
 ---
 
@@ -137,7 +136,7 @@ arp
 | `info` | Packet summary line | `info contains "GET"` |
 | `dns.qry.name` / `dns.qry.type` | DNS query name or record type | `dns.qry.name contains "example"` |
 | `http.request.method` / `http.host` / `http.request.uri` / `http.response.code` | HTTP metadata | `http.response.code == 200` |
-| `tls.sni` / `tls.alpn` / `tls.cipher_suite` / `tls.cert.subject` | TLS handshake & cert metadata | `tls.sni == "secure.example.com"` |
+| `tls.sni` / `tls.alpn` / `tls.cipher_suite` / `tls.cert.subject` / `tls.ja3` / `tls.ja4` | TLS handshake, cert & fingerprint metadata | `tls.ja4 contains "t12d"` |
 | `ssh.banner` | SSH version banner | `ssh.banner contains "OpenSSH"` |
 
 #### Operators & Boolean Logic
@@ -181,7 +180,7 @@ arp
 ### 4. Intel / Rules Tab
 ![Intel / Rules Tab](./docs/screenshots/Intel_tab.png)
 
-- Click **Load Starter Pack** to seed built-in threat-hunting signature rules and case playbooks, or add custom **IOCs** (`ip`, `domain`, `ja3`, `sha256`) and **Signature Rules** (`contains`, `regex`, `hex`).
+- Click **Load Starter Pack** to seed built-in threat-hunting signature rules and case playbooks, use **Sync Feodo IPs** / **Sync SSLBL JA3** to pull Abuse.ch threat feeds, or add custom **IOCs** (`ip`, `domain`, `ja3`, `sha256`) and **Signature Rules** (`contains`, `regex`, `hex`).
 - Click **Scan Active Capture** to tag matching sessions with `ioc-match` and `rule:<name>`, then filter by those tags in **Sessions** or **Analytics**.
 - Inspect the **Carved HTTP Artifacts** table at the bottom for all extracted files and SHA-256 hashes in the active capture.
 
