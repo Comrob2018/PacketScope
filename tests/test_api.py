@@ -94,6 +94,16 @@ def test_full_api_workflow(sample_pcap, sample_pcapng):
             assert len(tl_data["buckets"]) == 20
             assert sum(b["value"] for b in tl_data["buckets"]) == expected_total
 
+        # Verify timeline bucket start/end ISO strings filter /api/sessions accurately (UTC naive vs aware fix)
+        from datetime import datetime, timezone
+        tl_sess = client.get(f"/api/timeline?capture_id={cap_id}&metric=sessions&buckets=20").json()
+        non_empty = [b for b in tl_sess["buckets"] if b["value"] > 0]
+        assert len(non_empty) >= 1
+        s_iso = datetime.fromtimestamp(non_empty[0]["start"], tz=timezone.utc).isoformat()
+        e_iso = datetime.fromtimestamp(non_empty[-1]["end"], tz=timezone.utc).isoformat()
+        brushed = client.get(f"/api/sessions?capture_id={cap_id}&start_time={s_iso.replace('+', '%2B')}&end_time={e_iso.replace('+', '%2B')}").json()
+        assert brushed["total"] == 4
+
         tl_bytes = client.get(f"/api/timeline?capture_id={cap_id}&metric=bytes&buckets=20")
         assert tl_bytes.status_code == 200
         assert tl_bytes.json()["total"] > 0
@@ -615,3 +625,34 @@ def test_forensics_integrity_magic_creds_strings_and_timeline(tmp_path):
         assert "## Chain of Custody" in rep
         assert "## Forensic Timeline" in rep
         assert cap["file_sha256"] in rep
+
+        # Threat-Intel Feed Sync (mocked httpx.get)
+        from unittest.mock import MagicMock, patch
+        mock_resp = MagicMock()
+        mock_resp.json.return_value = [{"ip_address": "198.51.100.77", "malware": "Dridex"}]
+        mock_resp.raise_for_status = MagicMock()
+        with patch("backend.api.intel.httpx.get", return_value=mock_resp):
+            sync_res = client.post("/api/intel/sync-feeds?feed=feodo")
+            assert sync_res.status_code == 200 and sync_res.json()["iocs_added"] == 1
+
+
+def test_websocket_http2_frames_and_ws_events():
+    import struct
+    from backend.api.sessions import _parse_http2_frames, _parse_websocket_frames
+
+    # Masked RFC 6455 Text frame ("hello")
+    mask = b"\x12\x34\x56\x78"
+    msg = b"hello"
+    masked = bytes(b ^ mask[i % 4] for i, b in enumerate(msg))
+    ws_raw = bytes([0x81, 0x80 | len(msg)]) + mask + masked
+    ws_frames = _parse_websocket_frames(ws_raw, "client")
+    assert len(ws_frames) == 1 and ws_frames[0]["opcode"] == "Text" and ws_frames[0]["text"] == "hello"
+
+    # HTTP/2 preface + 9-byte SETTINGS frame header
+    h2_raw = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n" + (0).to_bytes(3, "big") + struct.pack("!BBI", 0x04, 0x00, 0)
+    h2_frames = _parse_http2_frames(h2_raw, "client")
+    assert len(h2_frames) == 1 and h2_frames[0]["type"] == "SETTINGS"
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws/events") as ws:
+            assert ws is not None
