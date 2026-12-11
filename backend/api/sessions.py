@@ -6,14 +6,18 @@ import hashlib
 import io
 import json
 import math
+from pathlib import Path
 import re
+import shutil
+import struct
+import subprocess
 from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import String, cast, func, not_, or_
 from sqlalchemy.orm import Session as DbSession
 
 from backend.config import RUNTIME_SETTINGS
-from backend.database import get_db
+from backend.database import get_db, to_db_utc
 from backend.ingest.decoder import decode_packet
 from backend.ingest.exporter import build_pcap_bytes
 from backend.ingest.reader import read_raw_packet
@@ -73,9 +77,9 @@ def search_sessions(
     if service:
         query = query.filter(Session.service == service.upper())
     if start_time:
-        query = query.filter(Session.last_seen >= start_time)
+        query = query.filter(Session.last_seen >= to_db_utc(start_time))
     if end_time:
-        query = query.filter(Session.first_seen <= end_time)
+        query = query.filter(Session.first_seen <= to_db_utc(end_time))
     query = apply_session_search(query, q)
 
     total = query.count()
@@ -110,9 +114,9 @@ def export_sessions_csv(
     if capture_id is not None:
         query = query.filter(Session.capture_id == capture_id)
     if start_time:
-        query = query.filter(Session.last_seen >= start_time)
+        query = query.filter(Session.last_seen >= to_db_utc(start_time))
     if end_time:
-        query = query.filter(Session.first_seen <= end_time)
+        query = query.filter(Session.first_seen <= to_db_utc(end_time))
     query = apply_session_search(query, q)
     items = query.order_by(Session.first_seen.asc()).limit(limit).all()
 
@@ -137,9 +141,9 @@ def export_sessions_jsonl(
     if capture_id is not None:
         query = query.filter(Session.capture_id == capture_id)
     if start_time:
-        query = query.filter(Session.last_seen >= start_time)
+        query = query.filter(Session.last_seen >= to_db_utc(start_time))
     if end_time:
-        query = query.filter(Session.first_seen <= end_time)
+        query = query.filter(Session.first_seen <= to_db_utc(end_time))
     query = apply_session_search(query, q)
     items = query.order_by(Session.first_seen.asc()).limit(limit).all()
     lines = [json.dumps(SessionOut.model_validate(s).model_dump(mode="json")) for s in items]
@@ -336,6 +340,44 @@ def get_session_payload(session_id: int, db: DbSession = Depends(get_db)):
             }
         )
 
+    decrypted_text = None
+    enc_status = (sess.metadata_json or {}).get("encryption_status", "Cleartext")
+    tshark_bin = shutil.which("tshark") or (r"C:\Program Files\Wireshark\tshark.exe" if Path(r"C:\Program Files\Wireshark\tshark.exe").exists() else None)
+    if capture.keylog_path and Path(capture.keylog_path).exists() and tshark_bin and sess.protocol == "TCP":
+        try:
+            frame_list = ",".join(str(p.capture_index + 1) for p in packets[:200])
+            out = subprocess.check_output(
+                [
+                    tshark_bin, "-r", capture.file_path,
+                    "-o", f"tls.keylog_file:{capture.keylog_path}",
+                    "-Y", f"frame.number in {{{frame_list}}} && (http || http2 || tls.app_data)",
+                    "-T", "fields", "-e", "http.request.method", "-e", "http.request.uri", "-e", "http.file_data",
+                ],
+                text=True,
+                timeout=8,
+                stderr=subprocess.DEVNULL,
+            )
+            if out.strip():
+                decrypted_text = _redact_text(out.strip())
+                enc_status = "Decrypted (Keylog)"
+        except Exception:
+            pass
+
+    websocket_frames: list[dict[str, Any]] = []
+    http2_frames: list[dict[str, Any]] = []
+    if b"upgrade: websocket" in bytes(combined_client + combined_server).lower():
+        for seg in final_segments:
+            pl = seg["payload"]
+            if pl.startswith((b"GET ", b"HTTP/")):
+                hdr_end = pl.find(b"\r\n\r\n")
+                if hdr_end != -1:
+                    pl = pl[hdr_end + 4 :]
+            if pl:
+                websocket_frames.extend(_parse_websocket_frames(pl, seg["direction"]))
+    if bytes(combined_client).startswith(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"):
+        http2_frames.extend(_parse_http2_frames(bytes(combined_client), "client"))
+        http2_frames.extend(_parse_http2_frames(bytes(combined_server), "server"))
+
     return {
         "session_id": sess.id,
         "flow_id": sess.flow_id,
@@ -343,8 +385,90 @@ def get_session_payload(session_id: int, db: DbSession = Depends(get_db)):
         "server_bytes_total": len(combined_server),
         "retransmissions": retransmissions,
         "gaps": gaps,
+        "encryption_status": enc_status,
+        "keylog_attached": bool(capture.keylog_path),
+        "tshark_available": bool(tshark_bin),
+        "decrypted_text": decrypted_text,
+        "websocket_frames": websocket_frames,
+        "http2_frames": http2_frames,
         "chunks": chunks,
     }
+
+
+WS_OPCODES = {0x0: "Continuation", 0x1: "Text", 0x2: "Binary", 0x8: "Close", 0x9: "Ping", 0xA: "Pong"}
+H2_FRAME_TYPES = {
+    0x0: "DATA", 0x1: "HEADERS", 0x2: "PRIORITY", 0x3: "RST_STREAM",
+    0x4: "SETTINGS", 0x5: "PUSH_PROMISE", 0x6: "PING", 0x7: "GOAWAY",
+    0x8: "WINDOW_UPDATE", 0x9: "CONTINUATION",
+}
+
+
+def _parse_websocket_frames(data: bytes, direction: str) -> list[dict[str, Any]]:
+    frames: list[dict[str, Any]] = []
+    pos = 0
+    while pos + 2 <= len(data):
+        b0, b1 = data[pos], data[pos + 1]
+        pos += 2
+        fin = bool(b0 & 0x80)
+        opcode = b0 & 0x0F
+        masked = bool(b1 & 0x80)
+        plen = b1 & 0x7F
+        if plen == 126:
+            if pos + 2 > len(data):
+                break
+            plen = struct.unpack("!H", data[pos : pos + 2])[0]
+            pos += 2
+        elif plen == 127:
+            if pos + 8 > len(data):
+                break
+            plen = struct.unpack("!Q", data[pos : pos + 8])[0]
+            pos += 8
+        mask_key = b""
+        if masked:
+            if pos + 4 > len(data):
+                break
+            mask_key = data[pos : pos + 4]
+            pos += 4
+        if pos + plen > len(data):
+            break
+        raw_pl = data[pos : pos + plen]
+        pos += plen
+        if masked and mask_key:
+            raw_pl = bytes(b ^ mask_key[i % 4] for i, b in enumerate(raw_pl))
+        frames.append(
+            {
+                "direction": direction,
+                "fin": fin,
+                "opcode": WS_OPCODES.get(opcode, f"0x{opcode:x}"),
+                "length": plen,
+                "text": raw_pl.decode("utf-8", errors="replace"),
+            }
+        )
+    return frames
+
+
+def _parse_http2_frames(data: bytes, direction: str) -> list[dict[str, Any]]:
+    frames: list[dict[str, Any]] = []
+    pos = 24 if data.startswith(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n") else 0
+    while pos + 9 <= len(data):
+        flen = int.from_bytes(data[pos : pos + 3], "big")
+        ftype = data[pos + 3]
+        flags = data[pos + 4]
+        stream_id = struct.unpack("!I", data[pos + 5 : pos + 9])[0] & 0x7FFFFFFF
+        pos += 9
+        if pos + flen > len(data):
+            break
+        pos += flen
+        frames.append(
+            {
+                "direction": direction,
+                "type": H2_FRAME_TYPES.get(ftype, f"0x{ftype:02x}"),
+                "flags": f"0x{flags:02x}",
+                "stream_id": stream_id,
+                "length": flen,
+            }
+        )
+    return frames
 
 
 def _decode_chunked_body(raw_body: bytes) -> bytes:
