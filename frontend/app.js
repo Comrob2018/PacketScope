@@ -21,6 +21,8 @@ const state = {
   streamFormat: "text",
   streamDir: "both",
   lastPayload: null,
+  lastPacketDetail: null,
+  hiddenSessionCols: new Set(JSON.parse(localStorage.getItem("wc_hidden_session_cols") || "[]")),
   expandedSessionIds: new Set(),
   showConvGraph: true,
   selectedCaseId: null,
@@ -309,6 +311,8 @@ async function selectPacket(packetId) {
   });
 
   const detail = await api(`/api/packets/${packetId}`);
+  state.lastPacketDetail = detail;
+  $("copyPacketJsonBtn").disabled = false;
   let noteData = { note: "", bookmarked: false };
   try {
     const notes = await api(`/api/notes?target_type=packet&target_id=${packetId}`);
@@ -592,12 +596,15 @@ async function loadSessions() {
           ["Tags", (meta.tags || []).join(", ") || "-", null],
           ["Src Scope", meta.src_scope || "-", null],
           ["Dst Scope", meta.dst_scope || "-", null],
+          ["Src GeoIP", meta.src_geo ? `${meta.src_geo.country || ""} ${meta.src_geo.asn || ""} ${meta.src_geo.org || ""}`.trim() : "", null],
+          ["Dst GeoIP", meta.dst_geo ? `${meta.dst_geo.country || ""} ${meta.dst_geo.asn || ""} ${meta.dst_geo.org || ""}`.trim() : "", null],
           ["HTTP Hosts", (meta.http_hosts || []).join(", "), meta.http_hosts?.[0]],
           ["HTTP URIs", (meta.http_uris || []).join(", "), meta.http_uris?.[0]],
           ["User-Agents", (meta.http_user_agents || []).join(", "), meta.http_user_agents?.[0]],
           ["TLS SNI", (meta.tls_snis || []).join(", "), meta.tls_snis?.[0]],
           ["TLS JA3", (meta.tls_ja3 || []).join(", "), meta.tls_ja3?.[0]],
           ["TLS JA3S", (meta.tls_ja3s || []).join(", "), meta.tls_ja3s?.[0]],
+          ["TLS JA4", (meta.tls_ja4 || []).join(", "), meta.tls_ja4?.[0]],
           ["TLS Cert Subject", (meta.tls_cert_subjects || []).join(", "), meta.tls_cert_subjects?.[0]],
           ["DNS Queries", (meta.dns_queries || []).join(", "), meta.dns_queries?.[0]],
         ].filter(([, val]) => val && val !== "-");
@@ -656,6 +663,44 @@ async function loadSessions() {
       selectSession(Number(row.dataset.sessionId), row.dataset.flowId);
     });
   });
+  applySessionColVisibility();
+}
+
+const SESSION_COLS = [
+  [2, "Protocols"], [3, "Start Time"], [4, "Stop Time"], [5, "Src IP"],
+  [6, "Src Port"], [7, "Dst IP"], [8, "Dst Port"], [9, "Packets"],
+  [10, "Bytes"], [11, "Tags"], [12, "Info"],
+];
+
+function applySessionColVisibility() {
+  const table = $("sessionTable");
+  if (!table) return;
+  for (const [idx] of SESSION_COLS) {
+    const hide = state.hiddenSessionCols.has(idx);
+    table.querySelectorAll(`th:nth-child(${idx}), tr:not(.spi-accordion-row) td:nth-child(${idx})`).forEach((cell) => {
+      cell.style.display = hide ? "none" : "";
+    });
+  }
+}
+
+function initSessionColumnsMenu() {
+  const menu = $("sessionColsMenu");
+  if (!menu) return;
+  menu.innerHTML = SESSION_COLS.map(
+    ([idx, label]) => `<label style="font-size:11.5px; display:flex; gap:6px; align-items:center; cursor:pointer;">
+      <input type="checkbox" data-col-idx="${idx}" ${state.hiddenSessionCols.has(idx) ? "" : "checked"} />
+      <span>${label}</span>
+    </label>`
+  ).join("");
+  menu.querySelectorAll("input[data-col-idx]").forEach((cb) => {
+    cb.addEventListener("change", () => {
+      const idx = Number(cb.dataset.colIdx);
+      if (cb.checked) state.hiddenSessionCols.delete(idx);
+      else state.hiddenSessionCols.add(idx);
+      localStorage.setItem("wc_hidden_session_cols", JSON.stringify(Array.from(state.hiddenSessionCols)));
+      applySessionColVisibility();
+    });
+  });
 }
 
 window.applySessionQuickFilter = function (val) {
@@ -692,6 +737,109 @@ window.setStreamFormat = function (fmt) {
 window.setStreamDir = function (dir) {
   state.streamDir = dir;
   $("streamChunksContainer").innerHTML = renderStreamChunks();
+};
+
+window.copySessionJson = async function (sessionId) {
+  const sess = await api(`/api/sessions/${sessionId}`);
+  await navigator.clipboard.writeText(JSON.stringify(sess, null, 2));
+};
+
+window.copySessionCurl = async function (sessionId) {
+  const payload = state.lastPayload;
+  if (!payload) return;
+  const reqChunk = payload.chunks.find((c) => c.direction === "client" && /^(GET|POST|PUT|DELETE|HEAD|OPTIONS|PATCH)\s/i.test(c.text));
+  if (!reqChunk) return;
+  const lines = reqChunk.text.split("\r\n");
+  const [method, uri] = lines[0].split(" ");
+  let host = "";
+  const hdrs = [];
+  for (const ln of lines.slice(1)) {
+    if (!ln) break;
+    const idx = ln.indexOf(":");
+    if (idx > 0) {
+      const k = ln.slice(0, idx).trim();
+      const v = ln.slice(idx + 1).trim();
+      if (k.toLowerCase() === "host") host = v;
+      else hdrs.push(`-H '${k}: ${v.replace(/'/g, "")}'`);
+    }
+  }
+  const url = host ? `http://${host}${uri}` : uri;
+  const cmd = `curl -X ${method} ${hdrs.join(" ")} '${url}'`.replace(/\s+/g, " ");
+  await navigator.clipboard.writeText(cmd);
+};
+
+async function openAuthModal() {
+  $("authModal").hidden = false;
+  const st = await api("/api/auth/status");
+  const body = $("authModalBody");
+  if (!st.has_users) {
+    body.innerHTML = `
+      <div class="muted">No user accounts exist yet. Create the initial Administrator account:</div>
+      <input type="text" id="authUserIn" placeholder="Admin username" />
+      <input type="password" id="authPassIn" placeholder="Password" />
+      <button class="btn btn-primary" id="authSetupBtn">Create Admin</button>
+      <div id="authMsg" class="muted"></div>`;
+    $("authSetupBtn").onclick = async () => {
+      try {
+        await api("/api/auth/setup", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: $("authUserIn").value, password: $("authPassIn").value }) });
+        openAuthModal();
+      } catch (e) { $("authMsg").textContent = e.message; }
+    };
+    return;
+  }
+  let usersHtml = "";
+  if (st.user && st.user.role === "admin") {
+    try {
+      const users = await api("/api/auth/users");
+      usersHtml = `
+        <hr style="border-color:var(--border); width:100%;" />
+        <strong style="font-size:12px;">User Management</strong>
+        <div style="display:flex; gap:6px;">
+          <input type="text" id="newUserIn" placeholder="Username" style="flex:1;" />
+          <input type="password" id="newPassIn" placeholder="Password" style="flex:1;" />
+          <select id="newRoleSel"><option value="analyst">Analyst</option><option value="readonly">Read-Only</option><option value="admin">Admin</option></select>
+          <button class="btn btn-sm btn-accent" id="addUserBtn">Add</button>
+        </div>
+        ${users.map((u) => `<div style="display:flex; justify-content:space-between; font-family:var(--mono); font-size:11.5px;"><span>${escapeHtml(u.username)} (${escapeHtml(u.role)})</span><button class="btn btn-sm btn-danger" onclick="deleteAuthUser(${u.id})">Delete</button></div>`).join("")}
+      `;
+    } catch (_) {}
+  }
+  body.innerHTML = `
+    <div style="font-family:var(--mono); font-size:12px;">
+      <strong>Auth Mode:</strong> ${st.auth_enabled ? "Enforced (RBAC)" : "Local Single-User (set WIRECHISEL_AUTH_ENABLED=true to enforce)"}<br/>
+      <strong>Current User:</strong> ${st.user ? `${escapeHtml(st.user.username)} (${escapeHtml(st.user.role)})` : "Not logged in"}
+    </div>
+    <div style="display:flex; gap:6px;">
+      <input type="text" id="loginUserIn" placeholder="Username" style="flex:1;" />
+      <input type="password" id="loginPassIn" placeholder="Password" style="flex:1;" />
+      <button class="btn btn-sm btn-primary" id="loginBtn">Login</button>
+      <button class="btn btn-sm" id="logoutBtn">Logout</button>
+    </div>
+    <div id="authMsg" class="muted"></div>
+    ${usersHtml}`;
+  $("loginBtn").onclick = async () => {
+    try {
+      await api("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: $("loginUserIn").value, password: $("loginPassIn").value }) });
+      openAuthModal();
+    } catch (e) { $("authMsg").textContent = e.message; }
+  };
+  $("logoutBtn").onclick = async () => {
+    await api("/api/auth/logout", { method: "POST" });
+    openAuthModal();
+  };
+  if ($("addUserBtn")) {
+    $("addUserBtn").onclick = async () => {
+      try {
+        await api("/api/auth/users", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: $("newUserIn").value, password: $("newPassIn").value, role: $("newRoleSel").value }) });
+        openAuthModal();
+      } catch (e) { $("authMsg").textContent = e.message; }
+    };
+  }
+}
+
+window.deleteAuthUser = async function (id) {
+  await api(`/api/auth/users/${id}`, { method: "DELETE" });
+  openAuthModal();
 };
 
 window.loadSessionStrings = async function (sessionId) {
@@ -757,6 +905,13 @@ async function selectSession(sessionId, flowId) {
       </div>`
     : "";
 
+  const wsHtml = payload.websocket_frames?.length
+    ? `<div class="artifact-card"><strong>WebSocket Frames (${payload.websocket_frames.length})</strong>${payload.websocket_frames.slice(0, 30).map((f) => `<div>[${f.direction}] ${escapeHtml(f.opcode)} (${f.length} B): ${escapeHtml(f.text.slice(0, 120))}</div>`).join("")}</div>`
+    : "";
+  const h2Html = payload.http2_frames?.length
+    ? `<div class="artifact-card"><strong>HTTP/2 Frames (${payload.http2_frames.length})</strong>${payload.http2_frames.slice(0, 30).map((f) => `<div>[${f.direction}] ${escapeHtml(f.type)} stream=${f.stream_id} flags=${f.flags} (${f.length} B)</div>`).join("")}</div>`
+    : "";
+
   const body = $("sessionInspectorBody");
   body.innerHTML = `
     <div style="margin-bottom: 10px; font-family: var(--mono); font-size: 11.5px;">
@@ -766,8 +921,10 @@ async function selectSession(sessionId, flowId) {
       </div>
       <div><strong>Client &rarr; Server:</strong> ${sess.client_packets} pkts / ${formatBytes(sess.client_bytes)}</div>
       <div><strong>Server &rarr; Client:</strong> ${sess.server_packets} pkts / ${formatBytes(sess.server_bytes)}</div>
-      <div><strong>TCP Reassembly:</strong> ${payload.retransmissions} retransmissions, ${payload.gaps} gaps</div>
+      <div><strong>TCP Reassembly:</strong> ${payload.retransmissions} retransmissions, ${payload.gaps} gaps | <strong>Encryption:</strong> ${escapeHtml(payload.encryption_status || "-")}</div>
     </div>
+    ${payload.decrypted_text ? `<div class="artifact-card"><strong>Decrypted TLS Payload (Keylog)</strong><pre style="max-height:140px;overflow:auto;margin:4px 0 0 0;">${escapeHtml(payload.decrypted_text)}</pre></div>` : ""}
+    ${wsHtml}${h2Html}
     ${artifactsHtml}
     <div class="stream-controls">
       <button class="btn btn-sm" onclick="setStreamFormat('text')">Text</button>
@@ -779,6 +936,8 @@ async function selectSession(sessionId, flowId) {
       <span class="muted">|</span>
       <button class="btn btn-sm" onclick="loadSessionStrings(${sessionId})">Strings</button>
       <button class="btn btn-sm" onclick="loadSessionCreds(${sessionId})">Creds</button>
+      <button class="btn btn-sm" onclick="copySessionJson(${sessionId})">Copy JSON</button>
+      ${sess.service === "HTTP" ? `<button class="btn btn-sm" onclick="copySessionCurl(${sessionId})">Copy cURL</button>` : ""}
     </div>
     <div id="sessionForensicExtra"></div>
     <div id="streamChunksContainer">${renderStreamChunks()}</div>
@@ -1497,6 +1656,7 @@ function renderNetworkMapCanvas(data) {
       </div>
       <div style="font-family:var(--mono); font-size:11.5px; display:flex; flex-direction:column; gap:5px;">
         <div><strong>IP:</strong> ${escapeHtml(n.ip)} (${escapeHtml(n.scope)})</div>
+        ${n.geo ? `<div><strong>GeoIP / ASN:</strong> ${escapeHtml([n.geo.country, n.geo.asn, n.geo.org].filter(Boolean).join(" · "))}</div>` : ""}
         <div><strong>Zone:</strong> ${escapeHtml(n.zone)}</div>
         <div><strong>MACs:</strong> ${escapeHtml(n.macs.join(", ") || "-")}</div>
         <div><strong>Vendors (OUI):</strong> ${escapeHtml(n.vendors.join(", ") || "-")}</div>
@@ -2009,6 +2169,25 @@ async function refreshActiveTab() {
 
 function initEvents() {
   renderFilterHistory();
+  initSessionColumnsMenu();
+
+  $("authModalBtn").addEventListener("click", openAuthModal);
+  $("closeAuthModalBtn").addEventListener("click", () => { $("authModal").hidden = true; });
+  $("copyPacketJsonBtn").addEventListener("click", async () => {
+    if (!state.lastPacketDetail) return;
+    await navigator.clipboard.writeText(JSON.stringify(state.lastPacketDetail, null, 2));
+    $("copyPacketJsonBtn").textContent = "Copied!";
+    setTimeout(() => { $("copyPacketJsonBtn").textContent = "Copy JSON"; }, 1200);
+  });
+  $("sessionColsBtn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    $("sessionColsMenu").hidden = !$("sessionColsMenu").hidden;
+  });
+  document.addEventListener("click", (e) => {
+    if ($("sessionColsMenu") && !$("sessionColsMenu").contains(e.target) && e.target !== $("sessionColsBtn")) {
+      $("sessionColsMenu").hidden = true;
+    }
+  });
 
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -2577,6 +2756,22 @@ function initEvents() {
     loadIntel();
   });
 
+  $("syncFeodoBtn").addEventListener("click", async () => {
+    try {
+      const res = await api("/api/intel/sync-feeds?feed=feodo", { method: "POST" });
+      $("intelScanStatus").textContent = `Synced Feodo Tracker: +${res.iocs_added} IP IOCs.`;
+      loadIntel();
+    } catch (e) { $("intelScanStatus").textContent = e.message; }
+  });
+
+  $("syncSslblBtn").addEventListener("click", async () => {
+    try {
+      const res = await api("/api/intel/sync-feeds?feed=sslbl", { method: "POST" });
+      $("intelScanStatus").textContent = `Synced SSLBL: +${res.iocs_added} JA3 IOCs.`;
+      loadIntel();
+    } catch (e) { $("intelScanStatus").textContent = e.message; }
+  });
+
   $("scanWatchBtn").addEventListener("click", async () => {
     const res = await api("/api/live/watch/scan", { method: "POST" });
     await loadCaptures();
@@ -2692,9 +2887,29 @@ function initTooltips() {
   });
 }
 
+function initWebSocketFeed() {
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  try {
+    const ws = new WebSocket(`${proto}//${window.location.host}/ws/events`);
+    ws.onmessage = async (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        const banner = $("liveEventBanner");
+        if (banner && (msg.type === "capture_ingested" || msg.type === "watch_ingested")) {
+          banner.hidden = false;
+          banner.textContent = `Live: ${msg.data.filename} (${msg.data.packet_count ?? ""} pkts)`;
+          setTimeout(() => { banner.hidden = true; }, 4500);
+          await loadCaptures();
+        }
+      } catch (_) {}
+    };
+  } catch (_) {}
+}
+
 (async function boot() {
   initTooltips();
   initEvents();
+  initWebSocketFeed();
   await loadCaptures();
   await loadSavedHunts();
   await refreshActiveTab();
