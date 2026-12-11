@@ -20,6 +20,7 @@
         <option value="">All Captures</option>
       </select>
       <span id="ingestStatusBadge" class="ingest-badge" hidden></span>
+      <span id="liveEventBanner" class="ingest-badge" hidden></span>
     </div>
 
     <nav class="tabs" id="mainTabs">
@@ -33,9 +34,10 @@
       <button class="tab-btn" data-tab="captures" title="Upload PCAPs, deploy remote sensors, run live captures, and diff baselines">Captures</button>
     </nav>
 
-    <div class="upload-actions">
+    <div class="upload-actions" style="display:flex; gap:6px; align-items:center;">
       <label class="btn btn-primary" for="fileUploadInput" title="Upload a .pcap, .pcapng, or .gz capture file">Upload PCAP</label>
       <input type="file" id="fileUploadInput" accept=".pcap,.pcapng,.cap" hidden />
+      <button class="btn btn-sm" id="authModalBtn" title="Account login, initial admin setup, and RBAC user management">Account</button>
     </div>
   </header>
 
@@ -126,7 +128,10 @@
           <div class="pane detail-pane">
             <div class="pane-header">
               <span>Packet Details</span>
-              <span id="selectedPacketBadge" class="muted">Select a packet</span>
+              <div style="display:flex; gap:8px; align-items:center;">
+                <span id="selectedPacketBadge" class="muted">Select a packet</span>
+                <button class="btn btn-sm" id="copyPacketJsonBtn" title="Copy decoded packet JSON to clipboard" disabled>Copy JSON</button>
+              </div>
             </div>
             <div class="detail-tree" id="packetDetailTree">
               <div class="empty-state">Click any packet row above to inspect protocol layers.</div>
@@ -228,7 +233,9 @@
         <span id="sessPageLabel" class="muted">Page 1</span>
         <button class="btn btn-sm" id="sessNextBtn">Next &raquo;</button>
         <span id="sessionCountLabel" class="muted" style="margin-left:8px;">Showing 0 entries</span>
-        <div style="margin-left:auto; display:flex; gap:6px;">
+        <div style="margin-left:auto; display:flex; gap:6px; position:relative;">
+          <button class="btn btn-sm" id="sessionColsBtn" title="Show or hide session table columns">Columns &#9662;</button>
+          <div id="sessionColsMenu" class="cols-menu" hidden></div>
           <button class="btn btn-sm" id="exportSessionsCsvBtn" title="Download matching sessions as CSV">Export CSV</button>
           <button class="btn btn-sm" id="exportSessionsJsonlBtn" title="Download matching sessions as JSONL">Export JSONL</button>
         </div>
@@ -479,6 +486,8 @@
       <div class="sessions-toolbar">
         <button class="btn btn-primary" id="scanCaptureIntelBtn" title="Scan active capture against all IOCs and signature rules">Scan Active Capture</button>
         <button class="btn btn-accent" id="loadStarterPackBtn" title="Load built-in threat-hunting signature rules and case playbooks">Load Starter Pack</button>
+        <button class="btn btn-sm" id="syncFeodoBtn" title="Pull Abuse.ch Feodo Tracker C2 IP blocklist">Sync Feodo IPs</button>
+        <button class="btn btn-sm" id="syncSslblBtn" title="Pull Abuse.ch SSLBL malicious JA3 hashes">Sync SSLBL JA3</button>
         <button class="btn btn-sm" id="exportStixBtn" title="Export IOC watchlist as a STIX 2.1 JSON bundle">Export STIX 2.1</button>
         <label class="btn btn-sm" for="importLogsInput" title="Import Suricata EVE JSON or Zeek JSON logs as sessions">Import Suricata/Zeek Logs</label>
         <input type="file" id="importLogsInput" accept=".json,.jsonl,.log" hidden />
@@ -648,6 +657,17 @@
       </div>
     </section>
   </main>
+
+  <!-- Auth & User Management Modal -->
+  <div id="authModal" class="modal-backdrop" hidden>
+    <div class="modal-card">
+      <div class="pane-header">
+        <span>Account &amp; RBAC Management</span>
+        <button class="btn btn-sm" id="closeAuthModalBtn">&times;</button>
+      </div>
+      <div id="authModalBody" style="padding:12px; display:flex; flex-direction:column; gap:10px; max-height:70vh; overflow:auto;"></div>
+    </div>
+  </div>
 
   <script src="/static/app.js"></script>
 </body>
