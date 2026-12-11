@@ -6,7 +6,8 @@ from sqlalchemy.orm import Session as DbSession
 
 from backend.models import Capture, IOCEntry, Packet, Session
 from backend.ingest.reader import iter_capture_packets
-from backend.ingest.decoder import classify_ip, compute_community_id, decode_packet
+from backend.ingest.decoder import IPv4FragmentReassembler, classify_ip, compute_community_id, decode_packet
+from backend.ingest.geoip import lookup_geoip
 
 
 PORT_SERVICE_MAP = {
@@ -130,6 +131,7 @@ class _SessionAccumulator:
         self.tls_versions: list[str] = []
         self.tls_ja3: list[str] = []
         self.tls_ja3s: list[str] = []
+        self.tls_ja4: list[str] = []
         self.tls_cert_subjects: list[str] = []
         self.vlan_ids: list[int] = []
         self.src_mac: Optional[str] = None
@@ -202,6 +204,8 @@ class _SessionAccumulator:
             self.tls_ja3.append(meta["tls_ja3"])
         if "tls_ja3s" in meta and meta["tls_ja3s"] not in self.tls_ja3s:
             self.tls_ja3s.append(meta["tls_ja3s"])
+        if "tls_ja4" in meta and meta["tls_ja4"] not in self.tls_ja4:
+            self.tls_ja4.append(meta["tls_ja4"])
         if "tls_cert_subject" in meta and meta["tls_cert_subject"] not in self.tls_cert_subjects:
             self.tls_cert_subjects.append(meta["tls_cert_subject"])
         if meta.get("tls_cert_self_signed"):
@@ -323,10 +327,18 @@ class _SessionAccumulator:
             meta["tls_ja3"] = self.tls_ja3
         if self.tls_ja3s:
             meta["tls_ja3s"] = self.tls_ja3s
+        if self.tls_ja4:
+            meta["tls_ja4"] = self.tls_ja4
         if self.tls_cert_subjects:
             meta["tls_cert_subjects"] = self.tls_cert_subjects
         meta["src_scope"] = classify_ip(self.src_ip)
         meta["dst_scope"] = classify_ip(self.dst_ip)
+        src_geo = lookup_geoip(self.src_ip)
+        dst_geo = lookup_geoip(self.dst_ip)
+        if src_geo:
+            meta["src_geo"] = src_geo
+        if dst_geo:
+            meta["dst_geo"] = dst_geo
         meta["encryption_status"] = self.encryption_status
         if self.vlan_ids:
             meta["vlan_ids"] = self.vlan_ids
@@ -387,6 +399,7 @@ def ingest_capture(db: DbSession, capture_id: int) -> Capture:
         capture.file_format = fmt
 
         sessions_map: dict[str, _SessionAccumulator] = {}
+        frag_reassembler = IPv4FragmentReassembler()
         packet_models: list[Packet] = []
         start_time: Optional[datetime] = None
         end_time: Optional[datetime] = None
@@ -396,6 +409,9 @@ def ingest_capture(db: DbSession, capture_id: int) -> Capture:
 
         for raw_rec in packet_iter:
             decoded = decode_packet(raw_rec.raw_bytes, raw_rec.linktype)
+            reassembled = frag_reassembler.feed(raw_rec.raw_bytes, raw_rec.linktype)
+            if reassembled:
+                decoded = reassembled
             ts = raw_rec.timestamp
             if start_time is None or ts < start_time:
                 start_time = ts
@@ -518,6 +534,12 @@ def ingest_capture(db: DbSession, capture_id: int) -> Capture:
         capture.status = "completed"
         db.commit()
         db.refresh(capture)
+
+        from backend.api.events import event_bus
+        event_bus.broadcast_sync(
+            "capture_ingested",
+            {"capture_id": capture.id, "filename": capture.filename, "packet_count": packet_count, "session_count": len(session_models)},
+        )
 
         from backend.config import RUNTIME_SETTINGS
         if RUNTIME_SETTINGS.get("auto_case_on_ingest"):
